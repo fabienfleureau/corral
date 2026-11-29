@@ -1,10 +1,9 @@
-// Select text anywhere in the app — a report body in the inbox, most of the
-// time — and a "New task" action appears next to it. Inside an active, open
-// multi-repo plan's reading view, the pill also offers "Comment" to attach an
-// inline annotation to the current plan revision.
+// Select a passage in a task description and a "New task" action appears next
+// to it. An active, open multi-repo plan offers "Comment" on its own: a plan
+// section is not a task description, so it cannot spawn a task from a quote.
 
 import { useCallback, useEffect, useState } from "react";
-import { isTaskSelection, promptFromSelection, selectionTaskHash } from "./selection-task";
+import { isTaskSelection, promptFromSelection, selectionActions, selectionTaskHash } from "./selection-task";
 import { PLAN_COMMENT_EVENT, type PlanCommentRequest } from "./plan-draft";
 
 /**
@@ -52,6 +51,7 @@ type Anchor = {
   text: string;
   top: number;
   left: number;
+  create: boolean;
   planComment: PlanCommentRequest | null;
 };
 
@@ -60,20 +60,32 @@ const PILL_HEIGHT = 44;
 /** Half the pill's width, kept off the viewport edges. */
 const EDGE = 140;
 
+function closestElement(node: Node | null): Element | null {
+  return node instanceof Element ? node : (node?.parentElement ?? null);
+}
+
+/** A quote is a task description only when both ends stay in the same one. */
+function isTaskDescriptionSelection(selection: Selection): boolean {
+  const range = selection.getRangeAt(0);
+  const start = closestElement(range.startContainer)?.closest('[data-task-description="true"]');
+  const end = closestElement(range.endContainer)?.closest('[data-task-description="true"]');
+  return !!start && start === end;
+}
+
 function anchorFor(selection: Selection): Anchor | null {
   if (selection.isCollapsed || selection.rangeCount === 0) return null;
   const text = promptFromSelection(selection.toString());
   if (!isTaskSelection(text)) return null;
   // A selection inside a field is edit text, not a passage to quote.
-  const node = selection.anchorNode;
-  const element = node instanceof Element ? node : (node?.parentElement ?? null);
-  if (element?.closest("input, textarea, select, [contenteditable='true']")) return null;
+  if (closestElement(selection.anchorNode)?.closest("input, textarea, select, [contenteditable='true']")) return null;
   const rect = selection.getRangeAt(0).getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return null;
+  const planComment = planCommentFromSelection(selection, text);
+  const actions = selectionActions(isTaskDescriptionSelection(selection), !!planComment);
+  if (!actions.comment && !actions.create) return null;
   const left = Math.min(Math.max(rect.left + rect.width / 2, EDGE), window.innerWidth - EDGE);
   const above = rect.top - PILL_HEIGHT;
-  const planComment = planCommentFromSelection(selection, text);
-  return { text, left, top: above >= 8 ? above : rect.bottom + 10, planComment };
+  return { text, left, top: above >= 8 ? above : rect.bottom + 10, create: actions.create, planComment };
 }
 
 export function SelectionToTask() {
@@ -150,15 +162,19 @@ export function SelectionToTask() {
         >
           Comment
         </button>
-        <span className="selection-task-divider" aria-hidden="true" />
-        <button
-          type="button"
-          className="selection-task-action"
-          onClick={create}
-          title="Create a task with the selected text as its prompt"
-        >
-          <span aria-hidden="true">+</span> New task
-        </button>
+        {anchor.create ? (
+          <>
+            <span className="selection-task-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className="selection-task-action"
+              onClick={create}
+              title="Create a task with the selected text as its prompt"
+            >
+              <span aria-hidden="true">+</span> New task
+            </button>
+          </>
+        ) : null}
       </div>
     );
   }

@@ -5,12 +5,13 @@
 // inert page, focus containment, Esc and focus return to the invoker, so none
 // of that is reimplemented here (see the `dialog` guide).
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api } from "./api";
-import { RedactedMarkdownButtons } from "./RedactedMarkdown";
+import { ActionStatus, ActionsMenu } from "./ActionsMenu";
+import { CopyMarkdownButton, useMarkdownCopy } from "./RedactedMarkdown";
 import { detailRows, KIND_LABELS, taskHistoryMarkdown } from "./redacted-export";
-import type { TaskEvent, TaskEventKind } from "./types";
+import type { Task, TaskEvent, TaskEventKind } from "./types";
 import { errText, formatTs } from "./util";
 import { Spinner } from "./ui";
 
@@ -138,7 +139,7 @@ export function TaskHistoryDialog({ taskId, title, version = 0, onClose }: { tas
           <p className="history-sub">{title}</p>
         </div>
         <div className="history-head-actions">
-          {events ? <RedactedMarkdownButtons markdown={exportText} basename={`history-${taskId}`} /> : null}
+          {events ? <CopyMarkdownButton markdown={exportText} /> : null}
           <button type="button" className="btn" autoFocus onClick={() => dialogRef.current?.close()}>
             Close
           </button>
@@ -197,16 +198,32 @@ export function TaskHistoryDialog({ taskId, title, version = 0, onClose }: { tas
   );
 }
 
-/** The button + modal pair: each task row renders one, and only the open one
- *  mounts a dialog (so no history is fetched until it is asked for). */
-export function TaskHistoryButton({ taskId, title, label = "History", version = 0 }: { taskId: string; title: string; label?: string; version?: number }) {
+/** Keep the modal state with its owner so it can live next to a menu item.
+ *  Only an open history mounts the dialog, so nothing is fetched until asked. */
+export function useTaskHistory(taskId: string, title: string, version = 0) {
   const [open, setOpen] = useState(false);
+  const show = useCallback(() => setOpen(true), []);
+  const dialog = open ? <TaskHistoryDialog taskId={taskId} title={title} version={version} onClose={() => setOpen(false)} /> : null;
+  return { show, dialog };
+}
+
+/** History and description copy stay behind one overflow button on task rows. */
+export function TaskActionsMenu({ task, version = 0, disabled = false }: { task: Task; version?: number; disabled?: boolean }) {
+  const title = task.title || task.prompt.trim().split("\n")[0] || "Untitled task";
+  const { show, dialog } = useTaskHistory(task.id, title, version);
+  const { copy, status } = useMarkdownCopy(task.prompt);
   return (
     <>
-      <button type="button" className="btn" onClick={() => setOpen(true)} title="Every recorded event on this task">
-        {label}
-      </button>
-      {open ? <TaskHistoryDialog taskId={taskId} title={title} version={version} onClose={() => setOpen(false)} /> : null}
+      <ActionsMenu
+        disabled={disabled}
+        title="Task actions"
+        items={[
+          { label: "History", onSelect: show, title: "Every recorded event on this task" },
+          { label: "Copy description", onSelect: copy, title: "Copy the task description as markdown", disabled: !task.prompt.trim() },
+        ]}
+      />
+      <ActionStatus>{status}</ActionStatus>
+      {dialog}
     </>
   );
 }

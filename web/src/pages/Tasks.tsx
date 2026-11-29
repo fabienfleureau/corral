@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { filterTasks, groupTasks, harnessLabel, sortRepos, lastHarnessSettings, lastSpecFolder, modelChoices, reasoningChoices } from "../task-page";
 import type { ModelOption } from "../task-page";
 import { api } from "../api";
-import { TaskHistoryButton } from "../TaskHistory";
+import { TaskActionsMenu } from "../TaskHistory";
 import { toAttachmentInputs } from "../attachment-input";
 import { PromptAttachments } from "../PromptAttachments";
 import type { DispatchResult, NewTaskInput } from "../api";
@@ -21,12 +21,9 @@ import type { ImportSettings } from "../jira-import";
 import { taskFocusFromHash, taskPrefillFromHash } from "../selection-task";
 import { repoMismatch } from "../repo-mismatch";
 import type { TaskPrefill } from "../selection-task";
-import { usePaneFlag } from "../use-pane-size";
 import { visiblePins, type QuickJumpRef } from "../pins";
 import { usePins } from "../use-pins";
 import { PinButton, PinnedStrip, type StripEntry } from "../PinnedStrip";
-import { combineRowImages, extractArtifactBadges, extractMarkdownImages, taskAttachmentPreviews } from "../row-previews";
-import { PreviewToggleButton, RowPreviews } from "../RowPreviews";
 import { taskRef } from "../../../shared/task-id";
 
 const OUTCOME_LABEL: Record<NonNullable<Task["outcome"]>, string> = {
@@ -65,7 +62,6 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
   const clearPrefill = useMemo(() => () => setPrefill(null), []);
   /** A daily activity item links here with `#/tasks?task=<id>`. */
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(() => taskFocusFromHash(window.location.hash));
-  const [showPreviews, setShowPreviews] = usePaneFlag("corral.taskPreviews");
   const { pins, togglePin, isPinned } = usePins("corral.taskPins");
 
   // A deep link (#/tasks?prompt=… or #/tasks?review=…) becomes form state, then
@@ -226,7 +222,7 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
         {open ? (
           <div className="task-group-body">
             {members.map((task) => (
-              <TaskRow key={task.id} task={task} focused={task.id === focusedTaskId} pinned={isPinned({ kind: "task", id: task.id })} onTogglePin={toggleTaskPin} onInspect={inspectTask} showPreviews={showPreviews} repos={sortedRepos} targets={targets} quotas={quotas} agentOptions={agentOptions} catalog={catalog} modelFacts={modelFacts} providerModels={providerModels} reviewers={reviewers} version={eventVersion} refresh={refresh} parentTitle={task.parent_task_id ? parentLabel(tasks, task.parent_task_id) : null} repeatTitle={task.repeat_of ? repeatLabel(tasks, task.repeat_of) : null} retryTitle={task.retry_of ? repeatLabel(tasks, task.retry_of) : null} />
+              <TaskRow key={task.id} task={task} focused={task.id === focusedTaskId} pinned={isPinned({ kind: "task", id: task.id })} onTogglePin={toggleTaskPin} onInspect={inspectTask} repos={sortedRepos} targets={targets} quotas={quotas} agentOptions={agentOptions} catalog={catalog} modelFacts={modelFacts} providerModels={providerModels} reviewers={reviewers} version={eventVersion} refresh={refresh} parentTitle={task.parent_task_id ? parentLabel(tasks, task.parent_task_id) : null} repeatTitle={task.repeat_of ? repeatLabel(tasks, task.repeat_of) : null} retryTitle={task.retry_of ? repeatLabel(tasks, task.retry_of) : null} />
             ))}
           </div>
         ) : null}
@@ -258,7 +254,6 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
               />
               <span>Show done &amp; archived</span>
             </label>
-            <PreviewToggleButton enabled={showPreviews} onToggle={() => setShowPreviews(!showPreviews)} />
         </div>
         <PinnedStrip
           className="pinned-strip-card"
@@ -297,7 +292,6 @@ function TaskRow({
   pinned,
   onTogglePin,
   onInspect,
-  showPreviews,
   repos,
   targets,
   quotas,
@@ -318,7 +312,6 @@ function TaskRow({
   pinned: boolean;
   onTogglePin: (taskId: string) => void;
   onInspect: (taskId: string) => void;
-  showPreviews: boolean;
   /** Title of the spec task this one was created from (multi-repo), or null. */
   parentTitle: string | null;
   /** Label of the done task this one probably repeats, or null. */
@@ -354,7 +347,6 @@ function TaskRow({
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     setShowDispatch(task.status === "open" || (task.status === "dispatched" && !task.terminal_address));
@@ -441,34 +433,7 @@ function TaskRow({
     setShowComment(false);
   };
 
-  const copyDescription = async () => {
-    const text = task.prompt;
-    if (!text.trim()) return;
-    let ok = false;
-    if (navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(text);
-        ok = true;
-      } catch {
-        ok = false;
-      }
-    }
-    if (!ok) ok = copyWithExecCommand(text);
-    if (ok) {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } else {
-      setError("Copy failed");
-    }
-  };
-
   const rowLabel = task.title || firstLine(task.prompt) || "Untitled task";
-  const rowImages = showPreviews
-    ? combineRowImages(taskAttachmentPreviews(task.id, task.image_attachments), extractMarkdownImages(task.prompt))
-    : { visible: [], extraCount: 0 };
-  const rowArtifacts = showPreviews
-    ? extractArtifactBadges({ text: task.prompt, title: task.title })
-    : [];
 
   return (
     <div className={`task-row${focused ? " task-row-focused" : ""}`} data-task-id={task.id} onClick={() => onInspect(task.id)}>
@@ -529,14 +494,11 @@ function TaskRow({
               if (result.url) window.open(result.url, "_blank", "noopener");
             })} disabled={busy !== null}>Open session</button>
           ) : null}
-          <TaskHistoryButton taskId={task.id} title={task.title || firstLine(task.prompt) || "Untitled task"} version={version} />
+          <TaskActionsMenu task={task} version={version} disabled={busy !== null} />
           <span className="time muted" title={formatTs(task.updated_ms)}>
             {timeAgo(task.updated_ms)}
           </span>
         </div>
-        {showPreviews ? (
-          <RowPreviews images={rowImages.visible} extraCount={rowImages.extraCount} artifacts={rowArtifacts} />
-        ) : null}
         {task.status === "open" || (!task.repo_path && task.status !== "archived") ? (
           <div className="task-sub">
             <label className="field-inline">
@@ -680,12 +642,6 @@ function TaskRow({
       </div>
 
       <div className="task-actions">
-        <span className="visually-hidden" aria-live="polite">
-          {copied ? "Description copied" : ""}
-        </span>
-        <button className="btn" onClick={() => void copyDescription()} disabled={busy !== null || !task.prompt.trim()} title="Copy the task description as markdown">
-          {copied ? "Copied" : "Copy description"}
-        </button>
         {task.status === "open" ? <button className="btn" disabled={busy !== null} onClick={() => void run("cancel", () => api.patchTask(task.id, { status: "archived" }))}>Cancel task</button> : null}
         {task.status === "dispatched" && !!task.terminal_address ? <button
           className="btn"
