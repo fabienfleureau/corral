@@ -33,9 +33,10 @@ They are required when a change makes or revisits such a decision.
 | [0022](0022-task-outcome-and-keep-open.md) | Proposed | A done report on a task with an open PR keeps the task open until the PR merges or closes; tasks record an outcome (merged, closed, reported) |
 | [0023](0023-approve-plan-dispatches-children.md) | Proposed | Approving a multi-repo plan creates and dispatches child code tasks directly |
 | [0024](0024-antigravity-local-status-probe.md) | Proposed | Verify idle Antigravity sessions against local `agy` Connect-RPC status |
-| [0025](0025-redacted-evidence-export.md) | Proposed | Copy or save browser-side redacted Markdown evidence for sharing |
+| [0025](0025-redacted-evidence-export.md) | Superseded by 0028 | Browser-side redaction rules for copied Markdown evidence |
 | [0026](0026-scheduled-orphaned-session-cleanup.md) | Proposed | Scheduled analysis and cleanup of orphaned Corral-owned omnigent sessions |
 | [0027](0027-mcp-inbox-triage-tools.md) | Proposed | MCP exposes inbox triage inspection and soft triage actions |
+| [0028](0028-focused-task-actions.md) | Proposed | Task actions sit in an overflow menu; new tasks start from a task description |
 
 Records 0001 and 0002 predate this index and retain their original concise text.
 Their status here reflects the repository's existing product rules.

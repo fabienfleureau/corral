@@ -1,6 +1,6 @@
-// Turn something picked elsewhere into a task: select a passage (in the inbox,
-// typically) and the app offers to open the Tasks page with the prompt already
-// filled; the Pull Requests page opens it on a review of one PR/MR.
+// Turn a passage picked from a task description into a task: the app offers
+// to open the Tasks page with the prompt already filled; the Pull Requests
+// page opens it on a review of one PR/MR.
 // Pure helpers so the URL contract is testable without a browser. They stay
 // dependency-free: Node loads this module from the tests, and the web build
 // resolves imports differently.
@@ -21,6 +21,12 @@ export function promptFromSelection(raw: string | null | undefined): string {
 /** Whether a selection is substantial enough to offer the "New task" action. */
 export function isTaskSelection(raw: string | null | undefined): boolean {
   return promptFromSelection(raw).length >= MIN_SELECTION_CHARS;
+}
+
+/** Pill actions for a selection. Only a task description can become a task;
+ *  an active plan still offers its inline review comment. */
+export function selectionActions(inTaskDescription: boolean, hasPlanComment: boolean): { comment: boolean; create: boolean } {
+  return { comment: hasPlanComment, create: inTaskDescription };
 }
 
 /** Tasks-page route that carries a prefilled prompt: `#/tasks?prompt=…`. */

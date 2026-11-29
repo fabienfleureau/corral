@@ -153,17 +153,18 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
 - **Pull Requests page** — your own PRs/MRs, review requests, and colleagues' open
   PRs in repos where you can push, on GitHub and GitLab, grouped by repo and
   colored by readiness.
-- **Select → new task** — select a passage anywhere (an inbox report, typically)
-  and a *New task* action hands it to the Tasks page as the prefilled prompt.
+- **Select → new task** — select a passage in a task description and a *New
+  task* action hands it to the Tasks page as the prefilled prompt. An active
+  plan revision offers its inline *Comment* action instead.
 - **Task history** — every task carries an append-only log of what happened to it:
   creation, edits, state changes, each prompt sent to the agent, Jira status
-  moves, PR milestones and agent questions. Open it from the inbox or the tasks
-  list (`GET /api/tasks/:id/events`).
-- **Redacted evidence export** — inbox reports and task history offer **Copy
-  Markdown** and **Download .md**. Both strip local paths, credentials and raw
-  shell transcripts in the browser, and never include the verbatim agent output
-  drawer. Check the result before pasting it into Slack, Jira or GitHub; nothing
-  is uploaded by Corral ([ADR 0025](adr/0025-redacted-evidence-export.md)).
+  moves, PR milestones and agent questions. Open it from the *More* menu on the
+  inbox detail or the task row (`GET /api/tasks/:id/events`).
+- **Redacted evidence export** — the inbox report's *More* menu and the task
+  history dialog offer **Copy Markdown**. It strips local paths, credentials and
+  raw shell transcripts in the browser, and never includes the verbatim agent
+  output drawer. Check the result before pasting it into Slack, Jira or GitHub;
+  nothing is uploaded by Corral ([ADR 0028](adr/0028-focused-task-actions.md)).
 - **Sessions** — the omnigent sessions Corral knows about, with a link out to each.
 - **Usage** — Claude Code, Codex, OpenCode Go and Antigravity spend from local session data,
   quota for those agents and Google (from Antigravity) with weekly/monthly exhaustion

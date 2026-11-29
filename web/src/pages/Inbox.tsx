@@ -18,18 +18,17 @@ import { replyQuestions } from "../question-reply";
 import { parseGrillRound, formatGrillAnswers } from "../grill-format";
 import { QuestionReply } from "../QuestionReply";
 import { GrillRoundDialog } from "../GrillRoundDialog";
-import { TaskHistoryButton } from "../TaskHistory";
-import { RedactedMarkdownButtons } from "../RedactedMarkdown";
+import { TaskActionsMenu, useTaskHistory } from "../TaskHistory";
+import { ActionStatus, ActionsMenu, type ActionItem } from "../ActionsMenu";
+import { useMarkdownCopy } from "../RedactedMarkdown";
 import { SnoozeButton } from "../SnoozeButton";
 import { inboxReportMarkdown } from "../redacted-export";
 import { ResizeHandle } from "../ResizeHandle";
-import { usePaneFlag, usePaneWidth } from "../use-pane-size";
+import { usePaneWidth } from "../use-pane-size";
 import type { PaneLimits } from "../pane-size";
 import { visiblePins, type QuickJumpRef } from "../pins";
 import { usePins } from "../use-pins";
 import { PinButton, PinnedStrip, type StripEntry } from "../PinnedStrip";
-import { combineRowImages, extractArtifactBadges, extractMarkdownImages, taskAttachmentPreviews } from "../row-previews";
-import { PreviewToggleButton, RowPreviews } from "../RowPreviews";
 
 type StatusFilter = "open" | "snoozed" | "in-progress";
 
@@ -150,6 +149,24 @@ function ForcePrRefresh({ task, onChecked }: { task: Task; onChecked: () => void
   );
 }
 
+/** Report-level actions: history and the redacted copy share one overflow button. */
+function ReportActionsMenu({ item, task, version = 0, disabled = false }: { item: Item; task: Task | null; version?: number; disabled?: boolean }) {
+  const title = task ? task.title || task.prompt.trim().split("\n")[0] || "Untitled task" : itemDisplayTitle(item.title);
+  const { show, dialog } = useTaskHistory(task?.id ?? "", title, version);
+  const markdown = useMemo(() => inboxReportMarkdown(item, task), [item, task]);
+  const { copy, status } = useMarkdownCopy(markdown);
+  const items: ActionItem[] = [];
+  if (task) items.push({ label: "History", onSelect: show, title: "Every recorded event on this task" });
+  items.push({ label: "Copy Markdown", onSelect: copy, title: "Copy redacted Markdown for Slack, Jira or GitHub" });
+  return (
+    <>
+      <ActionsMenu items={items} disabled={disabled} title="Report actions" />
+      <ActionStatus>{status}</ActionStatus>
+      {dialog}
+    </>
+  );
+}
+
 function RequestArtifact({ task }: { task: Task }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -185,7 +202,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const [selected, setSelected] = useState<Item | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const listSize = usePaneWidth("corral.inboxListWidth", LIST_DEFAULT_WIDTH, LIST_LIMITS);
-  const [showPreviews, setShowPreviews] = usePaneFlag("corral.inboxPreviews");
   const { pins, togglePin, isPinned } = usePins("corral.inboxPins");
 
   const [replyText, setReplyText] = useState("");
@@ -523,7 +539,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               </button>
             ))}
           </div>
-          <PreviewToggleButton enabled={showPreviews} onToggle={() => setShowPreviews(!showPreviews)} />
           <span className={`inbox-refresh-status ${error || syncRequest === "error" ? "inbox-refresh-error" : ""}`}
             role="status" aria-label={refreshStatus} title={refreshStatus}>
             {loading || syncRequest === "requesting" ? <Spinner /> : error || syncRequest === "error" ? "!" : "✓"}
@@ -541,12 +556,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             const location = taskLocation(task, repos);
             const taskRef: QuickJumpRef = { kind: "task", id: task.id };
             const taskTitleText = task.title || task.prompt.trim().split("\n")[0] || "Untitled task";
-            const taskImages = showPreviews
-              ? combineRowImages(taskAttachmentPreviews(task.id, task.image_attachments), extractMarkdownImages(task.prompt))
-              : { visible: [], extraCount: 0 };
-            const taskArtifacts = showPreviews
-              ? extractArtifactBadges({ text: task.prompt, title: task.title })
-              : [];
             return (
               <div key={task.id} role="button" tabIndex={0}
                 className={`item-row ${selectedTaskId === task.id ? "selected" : ""}`}
@@ -563,9 +572,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                     <span>Task · in progress</span>
                     <AgentRunBadge status={agentRunStatus(task, sessions, terminals)} />
                   </span>
-                  {showPreviews ? (
-                    <RowPreviews images={taskImages.visible} extraCount={taskImages.extraCount} artifacts={taskArtifacts} />
-                  ) : null}
                 </span>
                 <span className="item-row-side">
                   <span className="item-row-side-top">
@@ -592,15 +598,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               const rowPr = itemPrUrl(item.body, rowTask?.pr_url);
               const itemRef: QuickJumpRef = { kind: "item", id: item.id };
               const titleText = inboxTitle(item, sessions);
-              const rowImages = showPreviews
-                ? combineRowImages(
-                    rowTask ? taskAttachmentPreviews(rowTask.id, rowTask.image_attachments) : [],
-                    extractMarkdownImages(`${item.summary}\n${item.body}`),
-                  )
-                : { visible: [], extraCount: 0 };
-              const rowArtifacts = showPreviews
-                ? extractArtifactBadges({ text: `${item.summary}\n${item.body}\n${rowTask?.prompt ?? ""}`, title: titleText })
-                : [];
               return (
                 <div
                   key={item.id}
@@ -644,9 +641,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                         <span className="badge badge-mine">agent revising</span>
                       ) : null}
                     </span>
-                    {showPreviews ? (
-                      <RowPreviews images={rowImages.visible} extraCount={rowImages.extraCount} artifacts={rowArtifacts} />
-                    ) : null}
                   </span>
                   <span className="item-row-side">
                     <span className="item-row-side-top">
@@ -731,7 +725,11 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                 <JiraPill jiraKey={selectedTask.jira_key} jiraUrl={selectedTask.jira_url} />
               </div>
             </div>
-            <div className="detail-body"><Markdown text={selectedTask.prompt} className="body-text" /></div>
+            <div className="detail-body">
+              <div className="detail-task-description" data-task-description="true">
+                <Markdown text={selectedTask.prompt} className="body-text" />
+              </div>
+            </div>
             <div className="detail-actions">
               <div className="action-row">
                 {selectedTask.terminal_address ? (
@@ -740,7 +738,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   </button>
                 ) : <span className="muted">No session available.</span>}
                 <RequestArtifact key={selectedTask.id} task={selectedTask} />
-                <TaskHistoryButton taskId={selectedTask.id} title={selectedTask.title || selectedTask.prompt.trim().split("\n")[0] || "Untitled task"} version={eventVersion} />
+                <TaskActionsMenu task={selectedTask} version={eventVersion} disabled={actionsLocked} />
                 {selectedTask.branch ? <ForcePrRefresh task={selectedTask} onChecked={refresh} /> : null}
                 <button className="btn" disabled={actionsLocked} onClick={() => void archiveTask(selectedTask)} title="Archive this task and its session in Omnigent when it has one">
                   Archive task
@@ -922,8 +920,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                 ) : null}
                 {selected.kind === "pr" && linkedTask?.branch ? <ForcePrRefresh task={linkedTask} onChecked={refresh} /> : null}
                 {linkedTask ? <RequestArtifact key={linkedTask.id} task={linkedTask} /> : null}
-                {linkedTask ? <TaskHistoryButton taskId={linkedTask.id} title={linkedTask.title || linkedTask.prompt.trim().split("\n")[0] || "Untitled task"} version={eventVersion} /> : null}
-                <RedactedMarkdownButtons markdown={inboxReportMarkdown(selected, linkedTask)} basename={`report-${selected.id}`} />
+                <ReportActionsMenu item={selected} task={linkedTask} version={eventVersion} disabled={actionsLocked} />
                 <button
                   className="btn"
                   onClick={() => void runAction(() => api.resolveItem(selected.id))}
