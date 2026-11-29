@@ -1,7 +1,7 @@
 // Sidebar quota gauges — concentric progress rings around each provider mark,
 // with an accessible hover/focus tooltip and click-through to #/usage.
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { AgentQuota } from "./types";
 import { timeAgo } from "./util";
 import {
@@ -10,6 +10,7 @@ import {
   formatResetIn,
   quotaAriaLabel,
   quotaPredictionDetail,
+  tooltipCenterY,
 } from "./sidebar-quotas";
 import type { SidebarQuotaGauge } from "./sidebar-quotas";
 
@@ -71,7 +72,7 @@ function ProviderMark({ agent }: { agent: AgentQuota["agent"] }) {
 
 type TooltipState = {
   agent: AgentQuota["agent"];
-  top: number;
+  anchorY: number;
   left: number;
   instant: boolean;
 };
@@ -86,6 +87,8 @@ export function SidebarQuotas({
   const gauges = buildSidebarQuotaGauges(quotas);
   const baseId = useId();
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
+  const [tooltipSize, setTooltipSize] = useState({ height: 0, viewportHeight: 0 });
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeAgent = useRef<AgentQuota["agent"] | null>(null);
@@ -121,12 +124,12 @@ export function SidebarQuotas({
     (agent: AgentQuota["agent"], target: HTMLElement, immediate: boolean) => {
       clearTimers();
       const rect = target.getBoundingClientRect();
-      const top = Math.max(12, Math.min(window.innerHeight - 12, rect.top + rect.height / 2));
+      const anchorY = rect.top + rect.height / 2;
       const left = rect.right + 10;
       const alreadyOpen = activeAgent.current !== null;
       const openNow = () => {
         activeAgent.current = agent;
-        setTooltip({ agent, top, left, instant: alreadyOpen });
+        setTooltip({ agent, anchorY, left, instant: alreadyOpen });
       };
       if (immediate || alreadyOpen) {
         openNow();
@@ -136,6 +139,24 @@ export function SidebarQuotas({
     },
     [clearTimers],
   );
+
+  // Measure before paint: the first clamped position needs the real height,
+  // and a viewport resize can change how much room the popup has.
+  useLayoutEffect(() => {
+    if (!tooltip) return;
+    const measure = () => {
+      const height = tooltipRef.current?.offsetHeight ?? 0;
+      const viewportHeight = window.innerHeight;
+      setTooltipSize((prev) =>
+        prev.height === height && prev.viewportHeight === viewportHeight
+          ? prev
+          : { height, viewportHeight },
+      );
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [tooltip]);
 
   const scheduleClose = useCallback(() => {
     clearTimers();
@@ -232,8 +253,16 @@ export function SidebarQuotas({
         <div
           id={tooltipId}
           role="tooltip"
+          ref={tooltipRef}
           className={`sidebar-quota-tooltip ${tooltip.instant ? "sidebar-quota-tooltip-instant" : ""}`}
-          style={{ top: tooltip.top, left: tooltip.left }}
+          style={{
+            top: tooltipCenterY(
+              tooltip.anchorY,
+              tooltipSize.height,
+              tooltipSize.viewportHeight || window.innerHeight,
+            ),
+            left: tooltip.left,
+          }}
           onPointerEnter={keepOpen}
           onPointerLeave={scheduleClose}
         >

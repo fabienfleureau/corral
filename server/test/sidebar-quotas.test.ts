@@ -13,6 +13,7 @@ import {
   quotaPredictionDetail,
   quotaTone,
   remainingPercent,
+  tooltipCenterY,
 } from "../../web/src/sidebar-quotas.ts";
 import type { AgentQuota, QuotaPrediction } from "../../web/src/types.ts";
 import { createHttpServer } from "../api.ts";
@@ -73,6 +74,22 @@ test("formatResetIn formats past, minutes, hours, and days", () => {
   assert.equal(formatResetIn(now + 12 * 60_000, now), "resets in 12m");
   assert.equal(formatResetIn(now + 2 * 3_600_000 + 15 * 60_000, now), "resets in 2h 15m");
   assert.equal(formatResetIn(now + 3 * 86_400_000, now), "resets in 3d");
+});
+
+test("quota tooltip stays inside the viewport when its ring sits near the bottom", () => {
+  // The ring is close to the viewport bottom; centring on it used to cut the
+  // tooltip's footer and border off. Either edge must keep the 12px margin.
+  const top = tooltipCenterY(628, 420, 640);
+  assert.equal(top, 640 - 12 - 210);
+  assert.ok(top - 420 / 2 >= 12);
+  assert.ok(top + 420 / 2 <= 640 - 12);
+
+  // Anchors away from the edges keep their centred position.
+  assert.equal(tooltipCenterY(300, 200, 1000), 300);
+  assert.equal(tooltipCenterY(4, 200, 1000), 112);
+
+  // When the popup fills the viewport, CSS caps its height and it stays centred.
+  assert.equal(tooltipCenterY(950, 976, 1000), 500);
 });
 
 test("buildSidebarQuotaGauges orders providers, skips empty ones, and caps concentric rings at 2", () => {
