@@ -1,5 +1,5 @@
-// Selecting a passage in the inbox hands it to the Tasks page as a prompt.
-// The URL contract is the seam, so it is tested without a browser.
+// Selecting a passage in a task description hands it to the Tasks page as a
+// prompt. The URL contract is the seam, so it is tested without a browser.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,6 +11,7 @@ import {
   promptFromSelection,
   reviewFromHash,
   reviewTaskHash,
+  selectionActions,
   selectionTaskHash,
   taskFocusFromHash,
   taskFocusHash,
@@ -32,6 +33,13 @@ test('short selections are ignored, longer ones offered', () => {
   assert.equal(isTaskSelection('x'.repeat(MIN_SELECTION_CHARS - 1)), false);
   assert.equal(isTaskSelection('x'.repeat(MIN_SELECTION_CHARS)), true);
   assert.equal(isTaskSelection('Blocked on the API key'), true);
+});
+
+test('new task needs a task description; a plan only offers its comment', () => {
+  assert.deepEqual(selectionActions(true, false), { comment: false, create: true });
+  assert.deepEqual(selectionActions(false, true), { comment: true, create: false });
+  assert.deepEqual(selectionActions(true, true), { comment: true, create: true });
+  assert.deepEqual(selectionActions(false, false), { comment: false, create: false });
 });
 
 test('a huge selection is capped so the deep link stays short', () => {

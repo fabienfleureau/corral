@@ -149,7 +149,8 @@ try {
   await shot(2.0);
 
   await caption("Every task keeps its history, from dispatch to PR");
-  await click("button", "History", "document.querySelector('dialog[open]')");
+  await click("button", "More", "Boolean(document.querySelector('.actions-menu-item'))");
+  await click(".actions-menu-item", "History", "document.querySelector('dialog[open]')");
   await shot(2.2);
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });

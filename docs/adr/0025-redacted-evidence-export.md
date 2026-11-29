@@ -1,6 +1,6 @@
 # Share redacted Markdown evidence from the browser
 
-Status: Proposed
+Status: Superseded by [ADR 0028](0028-focused-task-actions.md) for the export actions. The redaction rules below still apply.
 
 ## Context
 
@@ -13,13 +13,13 @@ only (see [architecture](../architecture.md#trust-and-operational-limits)).
 
 ## Decision
 
-Add **Copy Markdown** and **Download .md** actions to inbox reports and the task
-history dialog. A pure helper in `shared/redacted-markdown.ts` runs in the
-browser before either action: it replaces local paths (`$HOME`, worktrees,
-Windows paths, `file://` URLs), credential values (`Authorization`/Bearer,
-named tokens and secret query parameters) and shell transcripts. The raw agent
-context is never part of an export. Both actions use the same text, so a
-downloaded file matches what was copied.
+Add a **Copy Markdown** action to inbox reports and the task history dialog. A
+pure helper in `shared/redacted-markdown.ts` runs in the browser before the
+copy: it replaces local paths (`$HOME`, worktrees, Windows paths, `file://`
+URLs), credential values (`Authorization`/Bearer, named tokens and secret query
+parameters) and shell transcripts. The raw agent context is never part of an
+export. ADR 0028 replaced the two-action row with one copy action behind an
+overflow menu and removed the download.
 
 ## Alternatives and trade-offs
 
