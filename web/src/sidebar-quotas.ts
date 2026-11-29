@@ -70,6 +70,20 @@ export function formatResetIn(ms: number | null, now = Date.now()): string {
   return `resets in ${Math.ceil(diff / 60_000)}m`;
 }
 
+// The tooltip is centred on its ring with translateY(-50%). Clamp that centre
+// by the measured height so a tall popup near the bottom stays fully visible.
+export function tooltipCenterY(
+  anchorY: number,
+  tooltipHeight: number,
+  viewportHeight: number,
+  margin = 12,
+): number {
+  const min = margin + tooltipHeight / 2;
+  const max = viewportHeight - margin - tooltipHeight / 2;
+  if (max < min) return viewportHeight / 2;
+  return Math.max(min, Math.min(max, anchorY));
+}
+
 export function formatDurationShort(ms: number): string {
   if (ms <= 0) return "now";
   const totalMinutes = Math.max(1, Math.ceil(ms / 60_000));
