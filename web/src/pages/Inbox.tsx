@@ -5,7 +5,7 @@ import type { KeyboardEvent } from "react";
 import { ApiError, api } from "../api";
 import type { Item, Repo, SessionInfo, Task, TrackedTerminal } from "../types";
 import { errText, formatTs, itemPrUrl, prLabel, snoozeUntil, timeAgo } from "../util";
-import { ExternalLinkIcon, JiraPill, KindIcon, Spinner } from "../ui";
+import { ExternalLinkIcon, JiraPill, KindIcon, RefreshIcon, Spinner } from "../ui";
 import { Markdown } from "../markdown";
 import { ItemBody } from "../item-body";
 import { PlanView, type PlanStaleConflict } from "../PlanView";
@@ -133,19 +133,20 @@ function ForcePrRefresh({ task, onChecked }: { task: Task; onChecked: () => void
   };
 
   return (
-    <>
+    <span className="force-refresh">
       <button
-        className="btn"
+        type="button"
+        className="force-refresh-btn"
         onClick={() => void run()}
         disabled={busy}
+        aria-label="Force refresh PR/MR"
         title="Check this PR/MR now and hand unaddressed review comments, merge conflicts, or failing checks to the agent"
       >
-        {busy ? <Spinner /> : null}
-        {busy ? "Refreshing…" : "Force refresh"}
+        {busy ? <Spinner /> : <RefreshIcon />}
       </button>
-      {note ? <span className="inline-ok">{note}</span> : null}
-      {error ? <span className="inline-error">{error}</span> : null}
-    </>
+      {note ? <span className="force-refresh-note inline-ok" role="status">{note}</span> : null}
+      {error ? <span className="force-refresh-note inline-error" role="alert">{error}</span> : null}
+    </span>
   );
 }
 
@@ -710,6 +711,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   label={selectedTask.title || selectedTask.prompt.trim().split("\n")[0] || "Untitled task"}
                   onToggle={() => togglePin({ kind: "task", id: selectedTask.id })}
                 />
+                {selectedTask.branch ? <ForcePrRefresh task={selectedTask} onChecked={refresh} /> : null}
               </div>
               <div className="detail-meta">
                 <span className="chip chip-static status-dispatched">in progress</span>
@@ -739,7 +741,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                 ) : <span className="muted">No session available.</span>}
                 <RequestArtifact key={selectedTask.id} task={selectedTask} />
                 <TaskActionsMenu task={selectedTask} version={eventVersion} disabled={actionsLocked} />
-                {selectedTask.branch ? <ForcePrRefresh task={selectedTask} onChecked={refresh} /> : null}
                 <button className="btn" disabled={actionsLocked} onClick={() => void archiveTask(selectedTask)} title="Archive this task and its session in Omnigent when it has one">
                   Archive task
                 </button>
@@ -765,6 +766,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                     <ExternalLinkIcon />
                   </a>
                 ) : null}
+                {selected.kind === "pr" && linkedTask?.branch ? <ForcePrRefresh task={linkedTask} onChecked={refresh} /> : null}
               </div>
               <div className="detail-meta">
                 <span className="chip chip-static">{selected.kind}</span>
@@ -918,7 +920,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                       onClick={() => void runAction(() => api.rejectAmendment(selected.id))}>Reject</button>
                   </>
                 ) : null}
-                {selected.kind === "pr" && linkedTask?.branch ? <ForcePrRefresh task={linkedTask} onChecked={refresh} /> : null}
                 {linkedTask ? <RequestArtifact key={linkedTask.id} task={linkedTask} /> : null}
                 <ReportActionsMenu item={selected} task={linkedTask} version={eventVersion} disabled={actionsLocked} />
                 <button
