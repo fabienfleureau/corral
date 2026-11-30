@@ -164,7 +164,12 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   is mergeable; a fresh PR is **orange** until automated reviews pass. An
   observe-only **risk triage** badge (`routine skim` or `deep review`,
   configurable per repo in `.corral/triage.json`, [ADR 0019](adr/0019-pr-risk-triage-observe-only.md))
-  highlights review depth without altering readiness or approvals. **Force
+  highlights review depth without altering readiness or approvals. When a named
+  GitHub check fails on three consecutive observed heads, the PR item also shows
+  the check, the abbreviated commits and the available run links. A confirmed
+  pass clears the readout; it never changes readiness or the retry budget. This
+  is the first experiment from the
+  [Liza study](superpowers/specs/2026-11-30-liza-corral-study.md). **Force
   refresh** re-checks one PR on demand. A merged PR completes its task and
   archives its items (see the **Archived** tab). An agent's done report does
   not complete a task whose PR is still open: the task stays in progress until
