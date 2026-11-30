@@ -164,7 +164,12 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   is mergeable; a fresh PR is **orange** until automated reviews pass. An
   observe-only **risk triage** badge (`routine skim` or `deep review`,
   configurable per repo in `.corral/triage.json`, [ADR 0019](adr/0019-pr-risk-triage-observe-only.md))
-  highlights review depth without altering readiness or approvals. **Force
+  highlights review depth without altering readiness or approvals. The same
+  spirit applies to the agent's own words: when a done report claims something
+  the PR contradicts ("tests pass" with a red check, "docs only" with a code
+  change, "no new dependencies" with a lockfile bump), the item body shows a
+  `claim vs evidence` line. It is a display of facts Corral already holds and
+  never a gate reason. **Force
   refresh** re-checks one PR on demand. A merged PR completes its task and
   archives its items (see the **Archived** tab). An agent's done report does
   not complete a task whose PR is still open: the task stays in progress until
