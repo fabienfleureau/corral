@@ -46,7 +46,9 @@ import { cachedPulls, platformRateLimits, refreshPulls } from "./pulls.ts";
 import type { EpicLink, EpicTicket, Item, Repo, Task } from "./types.ts";
 import { PR_URL_RE, taskLabel } from "./types.ts";
 import { PlanConflictError, PlanDeliveryError, PlanError, approvePlan, isDirectory, listTaskPlanRevisions, requestPlanChanges, validatePlanReviewInput, validateSubtasks } from "./multi-repo.ts";
-import { DEFAULT_PRICES, USAGE_RANGES, UsageScanner, attachQuotaPredictions, buildReport, claudeQuota, codexQuota, defaultSources, GoQuotaCache, type AgentQuota, type UsageRange } from "./usage.ts";
+import { DEFAULT_PRICES, USAGE_RANGES, UsageScanner, attachQuotaPredictions, buildReport, claudeQuota, codexQuota, defaultSources, GoQuotaCache, usageSince, type AgentQuota, type UsageRange } from "./usage.ts";
+import { DEFAULT_MAX_CONCURRENT_TASKS, epicCapMessage, epicConcurrency } from "./epic-cap.ts";
+import { epicUsageRows } from "./epic-usage.ts";
 import { GoogleQuotaCache } from "./google-quota.ts";
 import { SHIPPED_CATALOG, mergeCatalog, parseCatalog } from "./model-catalog.ts";
 import { PrAdditionsCache } from "./usage-pr.ts";
@@ -1442,6 +1444,18 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
   });
 
   // ---- epics ----
+  // Concurrency guardrail: a launch past the epic's cap is refused with a queue
+  // signal instead of starting another session (ADR 0036).
+  const epicCap = (epicId: string) =>
+    epicConcurrency(state.db.listEpicTasks(epicId), epicAgents.limits().get(epicId) ?? DEFAULT_MAX_CONCURRENT_TASKS);
+
+  /** Effective cap for every epic: its saved setting, else the default. */
+  const epicLimits = () => {
+    const limits = epicAgents.limits();
+    for (const epic of state.db.listEpics()) if (!limits.has(epic.id)) limits.set(epic.id, DEFAULT_MAX_CONCURRENT_TASKS);
+    return limits;
+  };
+
   const epicDetail = (id: string) => {
     const epic = state.db.getEpic(id);
     if (!epic) return null;
@@ -1687,6 +1701,11 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     if (!view) return json(res, 404, { error: "ticket not in epic" });
     if (view.state !== "ready") return json(res, 409, { error: `ticket is ${view.state}, only ready tickets can be launched` });
 
+    const concurrency = epicCap(epic.id);
+    if (concurrency.at_limit) {
+      return json(res, 409, { error: epicCapMessage(concurrency), epic_concurrency_cap: true, concurrency });
+    }
+
     const repos = state.db.listRepos();
     let repoPath: string;
     let conf: ReturnType<typeof resolveEpicLaunchOptions>;
@@ -1764,6 +1783,10 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     ).find((v) => v.has_task && v.task.id === params.taskId);
     if (!view) return json(res, 404, { error: "task not in epic" });
     if (view.state !== "ready") return json(res, 409, { error: `task is ${view.state}, only ready tasks can be launched` });
+    const concurrency = epicCap(epic.id);
+    if (concurrency.at_limit) {
+      return json(res, 409, { error: epicCapMessage(concurrency), epic_concurrency_cap: true, concurrency });
+    }
     const task = view.task;
 
     const repos = state.db.listRepos();
@@ -2056,20 +2079,59 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     if (!USAGE_RANGES.includes(raw as UsageRange)) return json(res, 400, { error: `range must be one of ${USAGE_RANGES.join(", ")}` });
     const scanner = (state.usage ??= new UsageScanner(defaultSources()));
     const tasks = state.db.listTasks();
+    const prices = { ...DEFAULT_PRICES, ...(state.cfg.usage?.prices ?? {}) };
     const prAdditions = (state.prAdditions ??= new PrAdditionsCache()).get(tasks, url.searchParams.get("refresh") === "1");
     void scanner.refresh(url.searchParams.get("refresh") === "1").catch(() => undefined);
+    const report = buildReport({
+      records: scanner.records(),
+      tasks,
+      worktrees: state.db.listTaskWorktrees(),
+      prices,
+      range: raw as UsageRange,
+      scanning: scanner.scanning,
+    });
     json(
       res,
       200,
-      { ...buildReport({
-        records: scanner.records(),
-        tasks,
-        worktrees: state.db.listTaskWorktrees(),
-        prices:{ ...DEFAULT_PRICES, ...(state.cfg.usage?.prices ?? {}) },
-        range: raw as UsageRange,
-        scanning: scanner.scanning,
-      }), pr_additions: prAdditions },
+      {
+        ...report,
+        // Epic rollup: exact for child tasks, estimated for agent cycles (ADR 0036).
+        by_epic: epicUsageRows({
+          records: scanner.records(),
+          tasks,
+          worktrees: state.db.listTaskWorktrees(),
+          epics: state.db.listEpics().map((epic) => ({
+            id: epic.id, jira_key: epic.jira_key, title: epic.title, repo_path: epic.repo_path ?? "",
+          })),
+          cycles: state.db.listEpicAgentCycles(),
+          prices,
+          since_ms: report.since_ms,
+          limits: epicLimits(),
+        }).filter((row) => row.total.calls > 0 || row.running_tasks > 0),
+        pr_additions: prAdditions,
+      },
     );
+  });
+
+  // One epic's spend, for the rollup card on the Epic page.
+  on("GET", "/api/epics/:id/usage", (_req, res, { params, url }) => {
+    const epic = state.db.getEpic(params.id);
+    if (!epic) return json(res, 404, { error: "epic not found" });
+    const raw = url.searchParams.get("range") ?? "7d";
+    if (!USAGE_RANGES.includes(raw as UsageRange)) return json(res, 400, { error: `range must be one of ${USAGE_RANGES.join(", ")}` });
+    const scanner = (state.usage ??= new UsageScanner(defaultSources()));
+    void scanner.refresh(url.searchParams.get("refresh") === "1").catch(() => undefined);
+    const row = epicUsageRows({
+      records: scanner.records(),
+      tasks: state.db.listTasks(),
+      worktrees: state.db.listTaskWorktrees(),
+      epics: [{ id: epic.id, jira_key: epic.jira_key, title: epic.title, repo_path: epic.repo_path ?? "" }],
+      cycles: state.db.listEpicAgentCycles(epic.id),
+      prices: { ...DEFAULT_PRICES, ...(state.cfg.usage?.prices ?? {}) },
+      since_ms: usageSince(raw as UsageRange),
+      limits: epicLimits(),
+    });
+    json(res, 200, { range: raw, since_ms: usageSince(raw as UsageRange), generated_ms: Date.now(), scanning: scanner.scanning, epic: row[0] });
   });
 
   // Quota has its own endpoint: Google can need ~10s to boot a language server,

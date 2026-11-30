@@ -5,7 +5,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { AgentQuota, PlatformRateLimit, RateLimitWindow, UsageAgent, UsageRange, UsageReport, UsageTotals } from "../types";
-import { errText, formatTs, timeAgo } from "../util";
+import { errText, formatTs, timeAgo, tokens, usd } from "../util";
 import { Spinner } from "../ui";
 import { formatQuotaPrediction, quotaPredictionDetail, quotaTone } from "../sidebar-quotas";
 
@@ -66,18 +66,7 @@ function paramsFromHash(): { range: UsageRange; metric: Metric; group: ChartGrou
   };
 }
 
-export function usd(v: number): string {
-  if (v === 0) return "$0";
-  if (v < 0.01) return "<$0.01";
-  return v >= 100 ? `$${Math.round(v).toLocaleString()}` : `$${v.toFixed(2)}`;
-}
-
-export function tokens(v: number): string {
-  if (v >= 1e9) return `${(v / 1e9).toFixed(1)}B`;
-  if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
-  if (v >= 1e3) return `${(v / 1e3).toFixed(1)}k`;
-  return String(Math.round(v));
-}
+export { tokens, usd };
 
 const allTokens = (t: UsageTotals) => t.input + t.output + t.cache_read + t.cache_write;
 
@@ -640,6 +629,51 @@ export function UsagePage() {
                   <td>{t.agent === "mixed" ? "mixed" : AGENT_LABEL[t.agent]}</td>
                   <td className="num">{tokens(t.tokens)}</td>
                   <td className="num">{usd(t.cost_usd)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        <div className="usage-section-head">
+          <div className="usage-section-title">
+            <h2 className="usage-h">Spend by epic</h2>
+            <span className="muted usage-small usage-window" title={rangeWindow.tooltip}>
+              {rangeWindow.label}
+            </span>
+          </div>
+        </div>
+        <div className="muted usage-small">
+          Child task spend is matched by worktree. Epic agent cycles are estimated from each epic's working directory
+          during its recorded cycle windows, so a human session in that folder is counted too.
+        </div>
+        {!report ? loadingPane("Loading epic spend…") : (report.by_epic ?? []).length === 0 ? (
+          <div className="pane-note">No epic spend in this range. Import an epic or run its autonomous agent to see the rollup.</div>
+        ) : (
+          <table className="usage-table">
+            <thead>
+              <tr>
+                <th>Epic</th>
+                <th className="num">Task slots</th>
+                <th className="num">Child tasks</th>
+                <th className="num">Agent cycles</th>
+                <th className="num">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(report.by_epic ?? []).map((epic) => (
+                <tr key={epic.epic_id}>
+                  <td>
+                    <a href="#/epics"><strong>{epic.jira_key}</strong> {epic.title}</a>
+                  </td>
+                  <td className="num">
+                    <span className={epic.limit !== null && epic.running_tasks >= epic.limit ? "badge badge-wait" : "badge badge-mute"}>
+                      {epic.running_tasks}/{epic.limit ?? "—"}
+                    </span>
+                  </td>
+                  <td className="num">{usd(epic.tasks.cost_usd)} <span className="muted">{tokens(epic.tasks.tokens)}</span></td>
+                  <td className="num">{usd(epic.agent.cost_usd)} <span className="muted">{tokens(epic.agent.tokens)}</span></td>
+                  <td className="num"><strong>{usd(epic.total.cost_usd)}</strong> <span className="muted">{tokens(epic.total.tokens)}</span></td>
                 </tr>
               ))}
             </tbody>

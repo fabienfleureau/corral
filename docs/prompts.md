@@ -340,6 +340,8 @@ wait, the report carries `wait: {until, note}` instead: Corral delays the next
 automatic cycle until then and surfaces an inbox reminder when it is due, so the
 agent stops instead of idling or burning tokens.
 
+It also states the epic's concurrency cap (`maxConcurrentTasks`, with the number of tasks running when the cycle starts) and tells the agent that a launch above it answers `409` with `"epic_concurrency_cap": true`: queue the task in `nextSteps` instead of retrying it or dispatching it from another endpoint. It names the two favorites — the cycle's own lightweight **coordinator favorite** and the epic's **Task favorite** for implementation work.
+
 The one-time instruction is not only the Epic page form: a reply to the epic's
 inbox escalation (`POST /api/items/:id/reply` on an `escalation` item, per
 [ADR 0032](adr/0032-epic-agent-inbox-escalation.md)) is carried into the next

@@ -333,6 +333,17 @@ export type UsageReport = {
     usd_per_done_task: number | null;
     top_tasks: { id: string; title: string; status: string; agent: UsageAgent | "mixed"; cost_usd: number; tokens: number }[];
   };
+  /** Per-epic rollup: child tasks exact, epic agent cycles estimated (ADR 0036). */
+  by_epic: EpicUsageRow[];
+};
+
+/** One epic's spend, from GET /api/epics/:id/usage. */
+export type EpicUsageReport = {
+  range: UsageRange;
+  since_ms: number | null;
+  generated_ms: number;
+  scanning: boolean;
+  epic: EpicUsageRow;
 };
 
 // ---- platform API rate limits (GET /api/rate-limits) ----
@@ -352,6 +363,7 @@ export interface PrAdditionsGroup { key: string; additions: number; available: n
 
 
 import type { EpicAgentRunState, EpicAgentView } from "../../shared/epic-agent.ts";
+import type { EpicUsageRow } from "../../shared/epic-usage.ts";
 
 export type EpicTaskState = "out" | "killed" | "merged" | "pr_ready" | "pr_open" | "running" | "ready" | "blocked";
 

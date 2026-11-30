@@ -89,3 +89,18 @@ export function prLabel(url: string): string {
 export function isPrUrl(url: string): boolean {
   return /^https?:\/\/[^\s/]+\/[^\s]+?(?:\/pull\/|\/-\/merge_requests\/)\d+\/?$/.test(url.trim());
 }
+
+/** Estimated USD, as the Usage and Epic pages show it. */
+export function usd(v: number): string {
+  if (v === 0) return "$0";
+  if (v < 0.01) return "<$0.01";
+  return v >= 100 ? `$${Math.round(v).toLocaleString()}` : `$${v.toFixed(2)}`;
+}
+
+/** Token counts, compact. */
+export function tokens(v: number): string {
+  if (v >= 1e9) return `${(v / 1e9).toFixed(1)}B`;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(1)}k`;
+  return String(Math.round(v));
+}

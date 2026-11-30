@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { StatementSync } from "node:sqlite";
-import type { DailyActivity, Epic, EpicAmendment, EpicDesign, EpicLink, EpicTicket, Item, ItemKind, ItemStatus, MetricEvent, PlanReview, PlanReviewComment, PlanRevision, PlanSubtask, Repo, Task, TaskAttachment, TaskStatus, TrackedTerminal } from "./types.ts";
+import type { DailyActivity, Epic, EpicAgentCycle, EpicAmendment, EpicDesign, EpicLink, EpicTicket, Item, ItemKind, ItemStatus, MetricEvent, PlanReview, PlanReviewComment, PlanRevision, PlanSubtask, Repo, Task, TaskAttachment, TaskStatus, TrackedTerminal } from "./types.ts";
 import type { SessionCleanupReport } from "../shared/session-cleanup.ts";
 import { logTaskChanges, TRACKED_TASK_FIELDS, type TaskEvent } from "./task-events.ts";
 
@@ -289,6 +289,12 @@ export class Db {
       value REAL NOT NULL, sources TEXT NOT NULL, recorded_ms INTEGER NOT NULL,
       PRIMARY KEY (kpi_id, from_day, to_day)
     )`);
+    // One row per epic agent cycle: its time window is how the Usage page
+    // estimates the coordinator's own spend (usage logs carry no session id).
+    this.raw.exec(`CREATE TABLE IF NOT EXISTS epic_agent_cycles (
+      id TEXT PRIMARY KEY, epic_id TEXT NOT NULL, started_ms INTEGER NOT NULL, finished_ms INTEGER
+    )`);
+    this.raw.exec(`CREATE INDEX IF NOT EXISTS idx_epic_agent_cycles_epic ON epic_agent_cycles(epic_id, started_ms)`);
     // Start the history from the last measurement kept before it existed.
     this.raw.exec(`INSERT OR IGNORE INTO kpi_measurements (kpi_id, from_day, to_day, value, sources, recorded_ms)
       SELECT id, json_extract(last_measurement, '$.from'), json_extract(last_measurement, '$.to'), json_extract(last_measurement, '$.value'),
@@ -645,6 +651,7 @@ export class Db {
       this.stmt(`DELETE FROM epic_designs WHERE epic_id = ?`).run(id);
       this.stmt(`DELETE FROM epic_amendments WHERE epic_id = ?`).run(id);
       this.stmt(`DELETE FROM epic_agents WHERE epic_id = ?`).run(id);
+      this.stmt(`DELETE FROM epic_agent_cycles WHERE epic_id = ?`).run(id);
       this.stmt(`DELETE FROM epics WHERE id = ?`).run(id);
 
       this.raw.exec("COMMIT");
@@ -653,6 +660,30 @@ export class Db {
       this.raw.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  // ---- epic agent cycles ----
+
+  insertEpicAgentCycle(cycle: EpicAgentCycle): void {
+    this.stmt(`INSERT INTO epic_agent_cycles (id, epic_id, started_ms, finished_ms) VALUES (?, ?, ?, ?)`)
+      .run(cycle.id, cycle.epic_id, cycle.started_ms, cycle.finished_ms ?? null);
+  }
+
+  finishEpicAgentCycle(id: string, finishedMs: number): void {
+    this.stmt(`UPDATE epic_agent_cycles SET finished_ms = ? WHERE id = ?`).run(finishedMs, id);
+  }
+
+  /** Close the cycle an epic's last run left open (only one runs at a time). */
+  closeEpicAgentCycles(epicId: string, finishedMs: number): void {
+    this.stmt(`UPDATE epic_agent_cycles SET finished_ms = ? WHERE epic_id = ? AND finished_ms IS NULL`).run(finishedMs, epicId);
+  }
+
+  listEpicAgentCycles(epicId?: string): EpicAgentCycle[] {
+    const exists = this.stmt(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'epic_agent_cycles'`).get();
+    if (!exists) return [];
+    return (epicId
+      ? this.stmt(`SELECT * FROM epic_agent_cycles WHERE epic_id = ? ORDER BY started_ms`).all(epicId)
+      : this.stmt(`SELECT * FROM epic_agent_cycles ORDER BY started_ms`).all()) as unknown as EpicAgentCycle[];
   }
 
   listEpicTasks(epicId: string): Task[] {

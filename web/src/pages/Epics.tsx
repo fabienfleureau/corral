@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
-import { EpicAgentPanel } from "../EpicAgentPanel";
+import { EpicAgentPanel, capReason, slotText } from "../EpicAgentPanel";
 import { favoritesFor, repoContext } from "../favorite-context";
 import type { Epic, EpicDetail, EpicSummary, EpicTaskState, EpicTaskView, Favorite, Repo, Task } from "../types";
 import { Spinner } from "../ui";
@@ -501,6 +501,13 @@ export function EpicsPage({ eventVersion, refresh }: { eventVersion: number; ref
           <label className="epic-summary" htmlFor="epic-progress">{summaryText(detail.summary)}</label>
           <progress id="epic-progress" className="epic-progress" value={detail.summary.merged} max={Math.max(detail.summary.total, 1)} />
           {detail.epic.error ? <p className="inline-error" role="alert">{detail.epic.error}. Nothing in the cycle can be launched.</p> : null}
+          {detail.agent ? (
+            <p className={detail.agent.concurrency.at_limit ? "inline-warn" : "muted epic-slots"} role="status">
+              {detail.agent.concurrency.at_limit
+                ? capReason(detail.agent.concurrency)
+                : `${slotText(detail.agent.concurrency)} — ready tasks wait for a free slot.`}
+            </p>
+          ) : null}
           <section className="epic-favorite">
             <div className="epic-favorite-head">
               <h3 id="epic-favorite-title">Task favorite</h3>
@@ -559,6 +566,7 @@ export function EpicsPage({ eventVersion, refresh }: { eventVersion: number; ref
               view={detail.agent}
               repos={repos}
               favorites={favorites}
+              epicFavorite={savedFavorite}
               onUpdate={(agent) => {
                 setDetail((previous) => (previous && previous.epic.id === agent.epicId ? { ...previous, agent } : previous));
                 refresh();
@@ -643,6 +651,7 @@ export function EpicsPage({ eventVersion, refresh }: { eventVersion: number; ref
             {views.map((v) => {
               const viewKey = epicViewKey(v);
               const isReadyCard = v.state === "ready" && !detail.epic.error;
+              const atCap = Boolean(detail.agent?.concurrency.at_limit);
               const selectedRepo = isReadyCard ? (draftRepos[viewKey] ?? v.task.repo_path) : v.task.repo_path;
               const pickedConf = isReadyCard ? (draftConfs[viewKey] ?? "") : "";
               const baseConf = epicTaskConf({ ...v.task, repo_path: selectedRepo }, savedFavorite, repos);
@@ -783,7 +792,8 @@ export function EpicsPage({ eventVersion, refresh }: { eventVersion: number; ref
                       <button
                         className="btn btn-primary"
                         type="submit"
-                        disabled={busy || launchingId !== null}
+                        disabled={busy || launchingId !== null || atCap}
+                        aria-describedby={atCap ? `${errorId}-cap` : undefined}
                       >
                         {isLaunchingThis ? <Spinner /> : null}
                         {v.has_task === false
@@ -791,6 +801,11 @@ export function EpicsPage({ eventVersion, refresh }: { eventVersion: number; ref
                           : (isLaunchingThis ? "Launching…" : "Launch")}
                       </button>
                     </div>
+                    {atCap ? (
+                      <p id={`${errorId}-cap`} className="muted epic-task-error">
+                        Queued: {slotText(detail.agent?.concurrency)}.
+                      </p>
+                    ) : null}
                     {cardError ? <p id={errorId} className="inline-error epic-task-error" role="alert">{cardError}</p> : null}
                   </form>
                 ) : null}

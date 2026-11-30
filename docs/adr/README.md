@@ -44,6 +44,7 @@ They are required when a change makes or revisits such a decision.
 | [0033](0033-task-level-reminders-and-agent-waits.md) | Proposed | Deliberate reminders on items and tasks, and agent wait reports that park work with a wake-up |
 | [0034](0034-fork-task-and-tangent-side-thread.md) | Proposed | Fork a task as a second attempt on its own branch; ask a tangent as a read-only side thread |
 | [0035](0035-quota-aware-pause-and-auto-resume.md) | Accepted | Temporary quota/rate limits park the task as paused_quota and auto-resume on headroom; auth/billing stays fatal |
+| [0036](0036-epic-agent-concurrency-and-usage.md) | Proposed | Epic agent concurrency cap on launches, and per-epic usage rollup with cycle spend estimated |
 
 Records 0001 and 0002 predate this index and retain their original concise text.
 Their status here reflects the repository's existing product rules.

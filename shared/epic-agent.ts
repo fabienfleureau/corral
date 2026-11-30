@@ -26,7 +26,7 @@ export function epicIdFromEscalationRef(ref: string | null | undefined): string 
 export interface EpicAgentSettings {
   /** Working directory for the autonomous epic cycle; any absolute folder path. */
   repoPath: string;
-  /** Configured favorite supplying harness, agent, model and reasoning. */
+  /** Coordinator favorite: harness, agent, model and reasoning for the cycle itself. */
   favorite: string;
   /** Automatic run cadence: 0 off, 1 hourly, 24 daily. */
   intervalHours: 0 | 1 | 24;
@@ -34,6 +34,19 @@ export interface EpicAgentSettings {
   context: string;
   /** Inbox escalation policy for finished cycles (default `blockers_only`). */
   escalation: EpicAgentEscalation;
+  /** How many epic tasks may run at once; a launch past it is refused (ADR 0036). */
+  maxConcurrentTasks: number;
+}
+
+/** Slots taken by the epic's running tasks, so the agent and the UI can queue. */
+export interface EpicConcurrency {
+  /** Configured cap for this epic. */
+  limit: number;
+  /** Epic tasks holding a slot now (dispatched, not finished). */
+  running: number;
+  at_limit: boolean;
+  /** The tasks holding the slots, oldest first. */
+  running_tasks: { id: string; jira_key: string | null; title: string }[];
 }
 
 export interface EpicAgentStep {
@@ -75,6 +88,8 @@ export interface EpicAgentReport {
 export interface EpicAgentView {
   epicId: string;
   settings: EpicAgentSettings;
+  /** Current slot usage against `settings.maxConcurrentTasks`. */
+  concurrency: EpicConcurrency;
   runState: EpicAgentRunState | null;
   address: string | null;
   sessionUrl: string | null;

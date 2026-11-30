@@ -7,7 +7,7 @@ import type { SessionCleanupReport, SessionCleanupStatus } from "../../shared/se
 // Any 401 surfaces an "unauthorized" state through setUnauthorizedHandler.
 
 import type { AttachmentInput } from "./attachments";
-import type { AgentQuota, ApprovePlanResponse, Config, DailyActivity, Epic, EpicDetail, EpicSummary, Item, JiraImportResult, JiraSearchResult, ModelAvailability, ModelCatalog, PlanReview, PlanReviewComment, PlanRevisionsResponse, PlatformRateLimit, Pull, Repo, SessionInfo, Task, TaskEvent, TrackedTerminal, UsageRange, UsageReport } from "./types";
+import type { AgentQuota, ApprovePlanResponse, Config, DailyActivity, Epic, EpicDetail, EpicSummary, EpicUsageReport, Item, JiraImportResult, JiraSearchResult, ModelAvailability, ModelCatalog, PlanReview, PlanReviewComment, PlanRevisionsResponse, PlatformRateLimit, Pull, Repo, SessionInfo, Task, TaskEvent, TrackedTerminal, UsageRange, UsageReport } from "./types";
 
 /** Schedule and run state of a server-side analysis (improvement, skills). */
 export type AnalysisStatus = { intervalDays: number; lastSuccessMs: number | null; lastAttemptMs: number | null; error: string | null; running: boolean };
@@ -266,6 +266,8 @@ export const api = {
     post(`/api/epics/${id}/requests`, input),
   getEpic: async (id: string): Promise<EpicDetail> => checkEpicDetail(await get(`/api/epics/${id}`), "GET", `/api/epics/${id}`),
   getEpicAgent: (id: string): Promise<EpicAgentView> => get(`/api/epics/${id}/agent`),
+  getEpicUsage: (id: string, range: UsageRange = "7d"): Promise<EpicUsageReport> =>
+    get<EpicUsageReport>(`/api/epics/${id}/usage${query({ range })}`),
   configureEpicAgent: (id: string, settings: EpicAgentSettings): Promise<EpicAgentView> => put(`/api/epics/${id}/agent`, settings),
   runEpicAgent: (id: string, instruction?: string): Promise<EpicAgentView> =>
     post(`/api/epics/${id}/agent/run`, instruction ? { instruction } : undefined),
