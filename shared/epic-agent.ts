@@ -50,6 +50,14 @@ export interface EpicAgentE2e {
   gaps: string[];
 }
 
+/** A parked external wait: the next autonomous cycle should not start before
+ *  `until`, and the inbox surfaces the wait at that time. */
+export interface EpicAgentWait {
+  /** ISO timestamp. */
+  until: string;
+  note: string;
+}
+
 export interface EpicAgentReport {
   summary: string;
   steps: EpicAgentStep[];
@@ -60,6 +68,8 @@ export interface EpicAgentReport {
   e2e: EpicAgentE2e | null;
   nextSteps: string[];
   memory: string;
+  /** Set when the only remaining work is an external wait. */
+  wait?: EpicAgentWait | null;
 }
 
 export interface EpicAgentView {

@@ -989,6 +989,17 @@ html.is-resizing * {
   color: var(--warn-ink);
 }
 
+/* A deliberate reminder: its own tone, so it does not read as a snooze. */
+.badge-reminder {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.badge-reminder-due {
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+
 .badge-target {
   background: var(--accent-soft);
   color: var(--accent-ink);
@@ -1785,6 +1796,17 @@ select:focus {
   background: var(--bg);
   color: var(--text);
   box-shadow: 0 8px 24px rgba(16, 20, 26, 0.14), 0 1px 3px rgba(16, 20, 26, 0.08);
+}
+
+.snooze-sep {
+  display: block;
+  block-size: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+.reminder-dialog {
+  inline-size: min(460px, calc(100vw - 32px));
 }
 
 .actions-menu-trigger[aria-expanded="true"] {

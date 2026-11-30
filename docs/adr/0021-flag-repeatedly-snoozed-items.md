@@ -2,6 +2,9 @@
 
 Status: Proposed
 
+Extended by [ADR 0032](0033-task-level-reminders-and-agent-waits.md): a deliberate
+reminder has its own timestamp and count, so it is not flagged as a snooze.
+
 ## Context
 
 Thirty days of activity showed inbox items the human keeps putting off: a

@@ -81,6 +81,24 @@ function dailyInterval(startText: string | null, endText: string | null): { star
   return { start, end };
 }
 
+const REMINDER_MAX_AHEAD_MS = 5 * 365 * 86_400_000;
+
+/** A reminder time from epoch milliseconds or an ISO timestamp, or null when
+ *  it is malformed, in the past, or absurdly far ahead. */
+function reminderTime(value: unknown): number | null {
+  const ms = typeof value === "number"
+    ? value
+    : typeof value === "string" && value.trim()
+      ? Date.parse(value)
+      : Number.NaN;
+  const now = Date.now();
+  return Number.isSafeInteger(ms) && ms > now && ms <= now + REMINDER_MAX_AHEAD_MS ? ms : null;
+}
+
+function reminderNote(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, 500) : null;
+}
+
 export interface AppState {
   db: Db;
   cfg: Config;
@@ -533,6 +551,27 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     json(res, 200, updated);
   });
 
+  // A deliberate reminder (custom time + optional note): it hides the item like
+  // a snooze but is not a procrastination, so it does not count as one (ADR 0033).
+  on("POST", "/api/items/:id/remind", (req, res, { body, params }) => {
+    const item = state.db.getItem(params.id);
+    if (!item) return json(res, 404, { error: "item not found" });
+    const b = (body ?? {}) as { until_ms?: unknown; note?: unknown };
+    if (b.until_ms === null) {
+      state.db.remindItem(item.id, null, null);
+      const cleared = state.db.getItem(item.id);
+      state.hub.broadcast("item.updated", cleared);
+      return json(res, 200, cleared);
+    }
+    const until = reminderTime(b.until_ms);
+    if (until === null) return json(res, 400, { error: "until_ms must be a future epoch time or ISO timestamp" });
+    state.db.remindItem(item.id, until, reminderNote(b.note));
+    state.db.recordMetric("item.reminded", item.id, { until_ms: until });
+    const updated = state.db.getItem(item.id);
+    state.hub.broadcast("item.updated", updated);
+    json(res, 200, updated);
+  });
+
   on("GET", "/api/progression", (_req, res) => json(res, 200, state.db.progression()));
 
   on("GET", "/api/daily", (_req, res, { url }) => {
@@ -731,6 +770,29 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
   on("GET", "/api/tasks/:id/attachments", (_req, res, { params }) => {
     if (!state.db.getTask(params.id)) return json(res, 404, { error: "task not found" });
     json(res, 200, state.db.listTaskAttachments(params.id));
+  });
+
+  // Task-level reminder: the same deliberate wake-up as an inbox item, with a
+  // note, tracked apart from the inbox snooze count (ADR 0033).
+  on("POST", "/api/tasks/:id/remind", (req, res, { body, params }) => {
+    const task = state.db.getTask(params.id);
+    if (!task) return json(res, 404, { error: "task not found" });
+    const b = (body ?? {}) as { until_ms?: unknown; note?: unknown };
+    if (b.until_ms === null) {
+      state.db.remindTask(task.id, null, null);
+      const cleared = state.db.getTask(task.id);
+      state.hub.broadcast("task.updated", cleared);
+      return json(res, 200, cleared);
+    }
+    const until = reminderTime(b.until_ms);
+    if (until === null) return json(res, 400, { error: "until_ms must be a future epoch time or ISO timestamp" });
+    const note = reminderNote(b.note);
+    state.db.remindTask(task.id, until, note);
+    state.db.recordMetric("task.reminded", task.id, { until_ms: until });
+    logTaskEvent(state.db, task.id, "updated", `Reminder set for ${new Date(until).toISOString()}${note ? `: ${oneLine(note, 100)}` : ""}`);
+    const updated = state.db.getTask(task.id);
+    state.hub.broadcast("task.updated", updated);
+    json(res, 200, updated);
   });
 
   on("PATCH", "/api/tasks/:id", async (req, res, { body, params }) => {
@@ -1058,6 +1120,10 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       options?: string[];
       contract?: string;
       subtasks?: unknown;
+      /** Wait reports (kind "wait"): when to surface the parked work, and why. */
+      until_ms?: unknown;
+      wake_at?: unknown;
+      note?: unknown;
     };
     if (b.kind === "plan") {
       const planBody = body as { subtasks?: unknown; contract?: string };
@@ -1081,6 +1147,21 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       }
     }
     if (!b?.title || !b?.body) return json(res, 400, { error: "title and body required" });
+    // A parked wait: the agent stops instead of idling or polling, and Corral
+    // surfaces the item (and the task's reminder) at the chosen time.
+    if (b.kind === "wait") {
+      const until = reminderTime(b.until_ms ?? b.wake_at);
+      if (until === null) return json(res, 400, { error: "a wait report needs a future until_ms or wake_at" });
+      const item = await state.capture.createStructuredWait({
+        taskId: b.task_id ?? null,
+        terminal: b.terminal ?? null,
+        title: b.title,
+        body: b.body,
+        untilMs: until,
+        note: reminderNote(b.note) ?? "",
+      });
+      return json(res, 200, item);
+    }
     const item = await state.capture.createStructuredQuestion({
       kind: b.kind ?? "question",
       taskId: b.task_id ?? null,

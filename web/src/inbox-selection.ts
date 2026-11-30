@@ -16,9 +16,17 @@ export function selectedInboxItem(previous: Item | null, items: Item[], status: 
   return items.find((item) => item.id === previous.id && keep(item)) ?? null;
 }
 
+/** An item put aside until a later time: a snooze or a deliberate reminder. */
+export function isWaitingItem(item: Item, now: number): boolean {
+  return item.status === "open" && !isHandlingItem(item) && (
+    (item.snooze_until_ms !== null && item.snooze_until_ms > now)
+    || (item.reminder_until_ms !== null && item.reminder_until_ms !== undefined && item.reminder_until_ms > now)
+  );
+}
+
 export function visibleInboxItems(items: Item[], now: number, view: "visible" | "snoozed" = "visible"): Item[] {
-  if (view === "snoozed") return items.filter((item) => item.status === "open" && !isHandlingItem(item) && item.snooze_until_ms !== null && item.snooze_until_ms > now);
-  return items.filter((item) => item.status !== "open" || item.snooze_until_ms === null || item.snooze_until_ms <= now);
+  if (view === "snoozed") return items.filter((item) => isWaitingItem(item, now));
+  return items.filter((item) => !isWaitingItem(item, now));
 }
 
 /** Snoozed this many times, an item is flagged as being put off. */

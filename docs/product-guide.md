@@ -131,7 +131,16 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   question batches and permission requests are answered from the item. Acknowledge,
   snooze (1h, 4h, tomorrow) and archive sit on top. An item snoozed twice or
   more shows `snoozed N×` and sorts first in its list; nothing else happens
-  automatically ([ADR 0021](adr/0021-flag-repeatedly-snoozed-items.md)). Archiving a task from the
+  automatically ([ADR 0021](adr/0021-flag-repeatedly-snoozed-items.md)).
+  **Snooze → Pick a time…** sets a deliberate reminder instead: an exact time
+  and an optional note, on an inbox item or on a task (the same action is in a
+  task's overflow menu). It hides the item like a snooze but counts on its own
+  `reminder_count`, so a deliberate wait is not read as putting work off
+  ([ADR 0032](adr/0033-task-level-reminders-and-agent-waits.md)). Agents can
+  park work the same way: `kind: "wait"` on `POST /api/reports` (or a `wait`
+  field in an autonomous epic cycle's report) stops the run with a wake-up
+  reminder instead of idling or polling, and the epic's next automatic cycle
+  waits for it. Archiving a task from the
   inbox also archives its session in Omnigent when it has one; the session leaves
   its repository project, which Corral deletes once no live session remains in
   it (a renamed or configured project is kept). A run that stops without a

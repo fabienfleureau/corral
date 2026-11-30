@@ -229,6 +229,9 @@ export const api = {
   syncPrs: (): Promise<{ ok: boolean; ran: boolean }> => post<{ ok: boolean; ran: boolean }>("/api/prs/sync"),
   snoozeItem: (id: string, untilMs: number): Promise<Item> =>
     post<Item>(`/api/items/${id}/snooze`, { until_ms: untilMs }),
+  /** A deliberate reminder: custom time + optional note, counted apart from snoozes. */
+  remindItem: (id: string, untilMs: number | null, note: string | null = null): Promise<Item> =>
+    post<Item>(`/api/items/${id}/remind`, { until_ms: untilMs, note }),
 
   // ---- epics ----
   listEpics: async (): Promise<(Epic & { summary: EpicSummary })[]> => {
@@ -278,6 +281,8 @@ export const api = {
   approvePlan: (taskId: string, revisionId?: string): Promise<ApprovePlanResponse> =>
     post<ApprovePlanResponse>(`/api/tasks/${taskId}/approve-plan`, revisionId ? { revision_id: revisionId } : undefined),
   patchTask: (id: string, input: Partial<Task>): Promise<Task> => patch<Task>(`/api/tasks/${id}`, input),
+  remindTask: (id: string, untilMs: number | null, note: string | null = null): Promise<Task> =>
+    post<Task>(`/api/tasks/${id}/remind`, { until_ms: untilMs, note }),
   requestArtifact: (id: string): Promise<{ ok: boolean }> => post(`/api/tasks/${id}/artifact`),
   /** Archive a task with its session when it has one; otherwise just archive the task. */
   archiveTask: (task: Pick<Task, "id" | "terminal_address">): Promise<Task> => task.terminal_address

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { ApiError, api } from "../api";
 import type { Item, Repo, SessionInfo, Task, TrackedTerminal } from "../types";
-import { errText, formatTs, itemPrUrl, prLabel, snoozeUntil, timeAgo } from "../util";
+import { errText, formatTs, itemPrUrl, prLabel, shortWhen, snoozeUntil, timeAgo } from "../util";
 import { ExternalLinkIcon, FocusIcon, JiraPill, KindIcon, RefreshIcon, Spinner } from "../ui";
 import { Markdown } from "../markdown";
 import { ItemBody } from "../item-body";
@@ -23,6 +23,7 @@ import { TaskActionsMenu, useTaskHistory } from "../TaskHistory";
 import { ActionStatus, ActionsMenu, type ActionItem } from "../ActionsMenu";
 import { useMarkdownCopy } from "../RedactedMarkdown";
 import { SnoozeButton } from "../SnoozeButton";
+import { ReminderDialog } from "../ReminderDialog";
 import { inboxReportMarkdown } from "../redacted-export";
 import { ResizeHandle } from "../ResizeHandle";
 import { usePaneWidth } from "../use-pane-size";
@@ -221,6 +222,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const [openBusy, setOpenBusy] = useState(false);
   const [attachCmd, setAttachCmd] = useState<string | null>(null);
   const [grillOpen, setGrillOpen] = useState(false);
+  const [reminderOpen, setReminderOpen] = useState(false);
   const [planViewing, setPlanViewing] = useState<{ revisionId: string | null; version: number | null }>({ revisionId: null, version: null });
   const [planConflict, setPlanConflict] = useState<PlanStaleConflict | null>(null);
   const [approvePlanBusy, setApprovePlanBusy] = useState(false);
@@ -693,7 +695,14 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                       </span>
                     </span>
                     {needsYou ? <span className="badge badge-urgent">needs you</span> : null}
-                    {isRepeatSnoozed(item) ? (
+                    {item.reminder_until_ms ? (
+                      <span
+                        className={`badge ${item.reminder_until_ms > now ? "badge-reminder" : "badge-reminder badge-reminder-due"}`}
+                        title={item.reminder_note ? `${item.reminder_note} · ${formatTs(item.reminder_until_ms)}` : formatTs(item.reminder_until_ms)}
+                      >
+                        {item.reminder_until_ms > now ? `reminder ${shortWhen(item.reminder_until_ms)}` : "reminder due"}
+                      </span>
+                    ) : isRepeatSnoozed(item) ? (
                       <span className="badge badge-snoozed" title="Snoozed again and again: decide, delegate or archive it">
                         snoozed {item.snooze_count}×
                       </span>
@@ -1016,8 +1025,21 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   key={selected.id}
                   disabled={actionsLocked}
                   onSnooze={(preset) => void runAction(() => api.snoozeItem(selected.id, snoozeUntil(preset)))}
+                  onRemind={() => setReminderOpen(true)}
                 />
               </div>
+              {reminderOpen ? (
+                <ReminderDialog
+                  key={selected.id}
+                  kind="item"
+                  id={selected.id}
+                  title={selected.title}
+                  untilMs={selected.reminder_until_ms ?? null}
+                  note={selected.reminder_note ?? null}
+                  onSaved={() => undefined}
+                  onClose={() => setReminderOpen(false)}
+                />
+              ) : null}
               {actionError ? <div className="inline-error">{actionError}</div> : null}
               {attachCmd ? (
                 <div className="inline-ok">
@@ -1025,7 +1047,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                 </div>
               ) : null}
 
-              {selected.kind === "launch" || selected.kind === "amendment" || (selected.kind === "plan" && linkedTask?.kind === "spec") ? null : <div className="reply-block">
+              {selected.kind === "launch" || selected.kind === "amendment" || selected.kind === "wait" || (selected.kind === "plan" && linkedTask?.kind === "spec") ? null : <div className="reply-block">
                 {grillRound.length > 0 ? <>
                   <button type="button" className="btn btn-primary"
                     title="Open the interview round in a modal"
@@ -1108,6 +1130,11 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   {replyError ? <span className="inline-error">{replyError}</span> : null}
                   {selected.snooze_until_ms !== null && selected.snooze_until_ms > now ? (
                     <span className="muted">Snoozed until {formatTs(selected.snooze_until_ms)}</span>
+                  ) : null}
+                  {selected.reminder_until_ms ? (
+                    <span className="muted" title={selected.reminder_note ?? undefined}>
+                      Reminder {shortWhen(selected.reminder_until_ms)}{selected.reminder_note ? `: ${selected.reminder_note}` : ""}
+                    </span>
                   ) : null}
                 </div>
                 </>}

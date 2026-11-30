@@ -663,6 +663,8 @@ export class CaptureEngine {
       this.cancelPendingRetry(address);
       this.retrySentAt.delete(address);
     }
+    // A real report means any parked wait is over.
+    this.resolveWaitItems({ address, taskId });
     let context = "";
     if (address) {
       try {
@@ -799,6 +801,99 @@ export class CaptureEngine {
     if (itemKind === "pr" && taskId) this.syncPrSoon(taskId);
     if (isDone && taskId) void cleanupFinishedTask(this.db, this.backend, taskId, { hub: this.hub, reason: "done-report" });
     return item;
+  }
+
+  /** Called from POST /api/reports with kind "wait": an agent parks work that
+   *  depends on something external (a deploy, CI, a vendor) instead of idling or
+   *  polling. One open wait item per session/task is kept and refreshed, and the
+   *  task carries the same reminder so the Tasks page shows it. */
+  async createStructuredWait(opts: {
+    taskId?: string | null;
+    terminal?: string | null;
+    title: string;
+    body: string;
+    untilMs: number;
+    note?: string;
+  }): Promise<Item> {
+    const taskId = opts.taskId ?? null;
+    const address =
+      opts.terminal ??
+      (taskId ? this.db.getTask(taskId)?.terminal_address ?? null : null);
+    if (address) {
+      this.cancelPendingRetry(address);
+      this.retrySentAt.delete(address);
+    }
+    const note = opts.note?.trim() ? opts.note.trim().slice(0, 500) : null;
+    const now = Date.now();
+    const existing = this.db.openWaitItemFor({ address, taskId });
+    if (existing) {
+      this.db.updateItem(existing.id, {
+        title: opts.title,
+        summary: opts.body,
+        body: opts.body,
+        status: "open",
+        resolved_ms: null,
+        snooze_until_ms: null,
+        reminder_until_ms: opts.untilMs,
+        reminder_note: note,
+        reminder_count: (existing.reminder_count ?? 0) + 1,
+        source_ref: address ?? existing.source_ref,
+        task_id: taskId ?? existing.task_id,
+        structured: 1,
+      });
+      this.db.recordMetric("item.reminded", existing.id, { until_ms: opts.untilMs, source: "agent" });
+      const updated = this.db.getItem(existing.id)!;
+      this.hub.broadcast("item.updated", updated);
+      this.parkTask(taskId, opts.untilMs, note);
+      return updated;
+    }
+    const item: Item = {
+      id: randomUUID(),
+      kind: "wait",
+      status: "open",
+      title: opts.title,
+      summary: opts.body,
+      body: opts.body,
+      context: "",
+      options: null,
+      ready: 1,
+      handling: 0,
+      source_ref: address,
+      task_id: taskId,
+      structured: 1,
+      created_ms: now,
+      updated_ms: now,
+      resolved_ms: null,
+      snooze_until_ms: null,
+      reminder_until_ms: opts.untilMs,
+      reminder_note: note,
+      reminder_count: 1,
+    };
+    this.db.insertItem(item);
+    this.db.recordMetric("item.created", item.id, { kind: "wait", capture: "structured", task_id: taskId });
+    this.db.recordMetric("item.reminded", item.id, { until_ms: opts.untilMs, source: "agent" });
+    this.hub.broadcast("item.created", item);
+    this.parkTask(taskId, opts.untilMs, note);
+    return item;
+  }
+
+  /** Put the same wake-up on the task behind the wait, and record it in its history. */
+  private parkTask(taskId: string | null, untilMs: number, note: string | null): void {
+    if (!taskId || !this.db.getTask(taskId)) return;
+    this.db.remindTask(taskId, untilMs, note);
+    this.db.recordMetric("task.reminded", taskId, { until_ms: untilMs, source: "agent" });
+    logTaskEvent(this.db, taskId, "session", `Agent parked until ${new Date(untilMs).toISOString()}${note ? `: ${oneLine(note, 100)}` : ""}`);
+    this.hub.broadcast("task.updated", this.db.getTask(taskId));
+  }
+
+  /** A structured report ended any parked wait: close its item and clear the
+   *  task reminder the agent set. */
+  private resolveWaitItems(opts: { address?: string | null; taskId?: string | null }): void {
+    const existing = this.db.openWaitItemFor(opts);
+    if (!existing) return;
+    this.db.updateItem(existing.id, { status: "resolved", resolved_ms: Date.now(), reminder_until_ms: null, reminder_note: null });
+    if (existing.task_id) this.db.remindTask(existing.task_id, null, null);
+    this.hub.broadcast("item.updated", this.db.getItem(existing.id));
   }
 
   /** Called from POST /api/reports with kind "plan": a spec task's contract and
@@ -965,9 +1060,9 @@ export function resumeSnoozedItems(
   let reopenTaskId: string | null = null;
   for (const item of snoozed) {
     if (item.kind === "pr") {
-      db.updateItem(item.id, { handling: 1, snooze_until_ms: null });
+      db.updateItem(item.id, { handling: 1, snooze_until_ms: null, reminder_until_ms: null, reminder_note: null });
     } else {
-      db.updateItem(item.id, { status: "resolved", resolved_ms: now, snooze_until_ms: null });
+      db.updateItem(item.id, { status: "resolved", resolved_ms: now, snooze_until_ms: null, reminder_until_ms: null, reminder_note: null });
     }
     if (item.task_id) reopenTaskId ??= item.task_id;
     const next = db.getItem(item.id);

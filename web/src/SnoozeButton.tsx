@@ -27,9 +27,12 @@ function positionPopoverFallback(trigger: HTMLElement, popover: HTMLElement) {
 export function SnoozeButton({
   disabled = false,
   onSnooze,
+  onRemind,
 }: {
   disabled?: boolean;
   onSnooze: (preset: SnoozePreset) => void;
+  /** Offer a custom time + note instead of a preset (a deliberate reminder). */
+  onRemind?: () => void;
 }) {
   const popoverId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -61,13 +64,17 @@ export function SnoozeButton({
     }
   }, [disabled, supportsPopover]);
 
-  const pick = (preset: SnoozePreset) => {
+  const close = () => {
     if (supportsPopover) {
       const popover = popoverRef.current;
       if (popover?.matches(":popover-open")) popover.hidePopover();
     } else {
       setOpen(false);
     }
+  };
+
+  const pick = (preset: SnoozePreset) => {
+    close();
     onSnooze(preset);
   };
 
@@ -108,6 +115,19 @@ export function SnoozeButton({
             {label}
           </button>
         ))}
+        {onRemind ? (
+          <>
+            <span className="snooze-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="btn snooze-option"
+              disabled={disabled}
+              onClick={() => { close(); onRemind(); }}
+            >
+              Pick a time…
+            </button>
+          </>
+        ) : null}
       </div>
     </>
   );

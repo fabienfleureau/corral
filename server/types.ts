@@ -211,6 +211,12 @@ export interface Task {
   merged_from?: string | null;
   /** The merged task that absorbed this one: this task is superseded. */
   merged_into?: string | null;
+  /** A deliberate wake-up the human (or an agent parking work) set. */
+  reminder_until_ms?: number | null;
+  /** Optional note shown with the reminder. */
+  reminder_note?: string | null;
+  /** Deliberate reminders set, tracked apart from the inbox `snooze_count`. */
+  reminder_count?: number;
   status: TaskStatus;
   terminal_address: string | null;
   exit_code: number | null;
@@ -249,7 +255,7 @@ export type DailyActivity = TaskEvent & {
   terminal_address: string | null;
 };
 
-export type ItemKind = "question" | "pr" | "digest" | "plan" | "launch" | "amendment" | "escalation";
+export type ItemKind = "question" | "pr" | "digest" | "plan" | "launch" | "amendment" | "escalation" | "wait";
 export type ItemStatus = "open" | "resolved" | "archived";
 
 export interface Item {
@@ -289,6 +295,13 @@ export interface Item {
   /** One line saying where to resume next time (focus view). Cleared once
    *  the item is answered, acknowledged or archived. */
   next_step?: string | null;
+  /** A deliberate wake-up, distinct from a procrastination snooze: it hides the
+   *  item until then and does not increment `snooze_count`. */
+  reminder_until_ms?: number | null;
+  /** Optional note shown with the reminder. */
+  reminder_note?: string | null;
+  /** Deliberate reminders set, tracked apart from `snooze_count`. */
+  reminder_count?: number;
 }
 
 export interface TrackedTerminal {

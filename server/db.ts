@@ -45,7 +45,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   terminal_address TEXT,
   exit_code INTEGER,
   created_ms INTEGER NOT NULL,
-  updated_ms INTEGER NOT NULL
+  updated_ms INTEGER NOT NULL,
+  reminder_until_ms INTEGER,
+  reminder_note TEXT,
+  reminder_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_jira_parent ON tasks(jira_parent_key);
@@ -72,7 +75,10 @@ CREATE TABLE IF NOT EXISTS items (
   triage TEXT,
   snooze_count INTEGER NOT NULL DEFAULT 0,
   decision TEXT,
-  next_step TEXT
+  next_step TEXT,
+  reminder_until_ms INTEGER,
+  reminder_note TEXT,
+  reminder_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
 CREATE INDEX IF NOT EXISTS idx_items_task ON items(task_id);
@@ -303,6 +309,13 @@ export class Db {
     }
     if (!names.has("decision")) this.raw.exec(`ALTER TABLE items ADD COLUMN decision TEXT`);
     if (!names.has("next_step")) this.raw.exec(`ALTER TABLE items ADD COLUMN next_step TEXT`);
+    if (!names.has("reminder_until_ms")) this.raw.exec(`ALTER TABLE items ADD COLUMN reminder_until_ms INTEGER`);
+    if (!names.has("reminder_note")) this.raw.exec(`ALTER TABLE items ADD COLUMN reminder_note TEXT`);
+    if (!names.has("reminder_count")) {
+      this.raw.exec(`ALTER TABLE items ADD COLUMN reminder_count INTEGER NOT NULL DEFAULT 0`);
+      // Deliberate reminders before the column existed are in the metrics log.
+      this.raw.exec(`UPDATE items SET reminder_count = (SELECT COUNT(*) FROM metrics_events WHERE name = 'item.reminded' AND ref = items.id)`);
+    }
 
     const agentCols = new Set((this.raw.prepare("PRAGMA table_info(epic_agents)").all() as { name: string }[]).map((c) => c.name));
     // A human answer to an inbox escalation, kept until a cycle can consume it.
@@ -334,6 +347,12 @@ export class Db {
     if (!taskNames.has("outcome")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN outcome TEXT`);
     if (!taskNames.has("merged_from")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN merged_from TEXT`);
     if (!taskNames.has("merged_into")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN merged_into TEXT`);
+    if (!taskNames.has("reminder_until_ms")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN reminder_until_ms INTEGER`);
+    if (!taskNames.has("reminder_note")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN reminder_note TEXT`);
+    if (!taskNames.has("reminder_count")) {
+      this.raw.exec(`ALTER TABLE tasks ADD COLUMN reminder_count INTEGER NOT NULL DEFAULT 0`);
+      this.raw.exec(`UPDATE tasks SET reminder_count = (SELECT COUNT(*) FROM metrics_events WHERE name = 'task.reminded' AND ref = tasks.id)`);
+    }
     const epicCols = this.raw.prepare("PRAGMA table_info(epics)").all() as { name: string }[];
     if (!epicCols.some((c) => c.name === "design_block_hash")) this.raw.exec(`ALTER TABLE epics ADD COLUMN design_block_hash TEXT`);
     if (!epicCols.some((c) => c.name === "favorite_name")) this.raw.exec(`ALTER TABLE epics ADD COLUMN favorite_name TEXT`);
@@ -770,12 +789,13 @@ export class Db {
   insertItem(i: Item): void {
     this.stmt(
       `INSERT INTO items (id, kind, status, title, summary, body, context, options, ready, handling, source_ref, task_id, structured,
-        created_ms, updated_ms, resolved_ms, snooze_until_ms, elicitation, triage, decision, next_step)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        created_ms, updated_ms, resolved_ms, snooze_until_ms, elicitation, triage, decision, next_step,
+        reminder_until_ms, reminder_note, reminder_count)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       i.id, i.kind, i.status, i.title, i.summary, i.body, i.context, i.options, i.ready, i.handling ?? 0, i.source_ref, i.task_id,
       i.structured, i.created_ms, i.updated_ms, i.resolved_ms, i.snooze_until_ms, i.elicitation ?? null, i.triage ?? null,
-      i.decision ?? null, i.next_step ?? null,
+      i.decision ?? null, i.next_step ?? null, i.reminder_until_ms ?? null, i.reminder_note ?? null, i.reminder_count ?? 0,
     );
   }
 
@@ -789,7 +809,39 @@ export class Db {
 
   /** Snooze an item and count it, so repeated snoozes can be flagged. */
   snoozeItem(id: string, untilMs: number): void {
-    this.stmt(`UPDATE items SET snooze_until_ms = ?, snooze_count = snooze_count + 1, updated_ms = ? WHERE id = ?`).run(untilMs, Date.now(), id);
+    this.stmt(`UPDATE items SET snooze_until_ms = ?, reminder_until_ms = NULL, reminder_note = NULL, snooze_count = snooze_count + 1, updated_ms = ? WHERE id = ?`).run(untilMs, Date.now(), id);
+  }
+
+  /** Set or clear a deliberate reminder. It hides the item like a snooze but
+   *  counts apart from `snooze_count`, so a wait is not read as procrastination. */
+  remindItem(id: string, untilMs: number | null, note: string | null): void {
+    if (untilMs === null) {
+      this.stmt(`UPDATE items SET reminder_until_ms = NULL, reminder_note = NULL, updated_ms = ? WHERE id = ?`).run(Date.now(), id);
+      return;
+    }
+    this.stmt(`UPDATE items SET reminder_until_ms = ?, reminder_note = ?, snooze_until_ms = NULL, reminder_count = reminder_count + 1, updated_ms = ? WHERE id = ?`)
+      .run(untilMs, note, Date.now(), id);
+  }
+
+  /** Set or clear a deliberate reminder on a task (see `remindItem`). */
+  remindTask(id: string, untilMs: number | null, note: string | null): void {
+    if (untilMs === null) {
+      this.stmt(`UPDATE tasks SET reminder_until_ms = NULL, reminder_note = NULL, updated_ms = ? WHERE id = ?`).run(Date.now(), id);
+      return;
+    }
+    this.stmt(`UPDATE tasks SET reminder_until_ms = ?, reminder_note = ?, reminder_count = reminder_count + 1, updated_ms = ? WHERE id = ?`)
+      .run(untilMs, note, Date.now(), id);
+  }
+
+  /** An open agent wait item for a session or task, if one is parked. */
+  openWaitItemFor(opts: { address?: string | null; taskId?: string | null }): Item | null {
+    const { address, taskId } = opts;
+    const row = (address
+      ? this.stmt(`SELECT * FROM items WHERE source_ref = ? AND kind = 'wait' AND status = 'open' ORDER BY created_ms DESC LIMIT 1`).get(address)
+      : taskId
+        ? this.stmt(`SELECT * FROM items WHERE task_id = ? AND kind = 'wait' AND status = 'open' ORDER BY created_ms DESC LIMIT 1`).get(taskId)
+        : undefined);
+    return (row as unknown as Item) ?? null;
   }
 
   getItem(id: string): Item | null {
@@ -861,12 +913,12 @@ export class Db {
     if (!taskId && !address) return [];
     const byId = new Map<string, Item>();
     if (taskId) {
-      for (const item of this.stmt(`SELECT * FROM items WHERE task_id = ? AND status = 'open' AND snooze_until_ms > ? ORDER BY created_ms DESC`).all(taskId, now) as unknown as Item[]) {
+      for (const item of this.stmt(`SELECT * FROM items WHERE task_id = ? AND status = 'open' AND (snooze_until_ms > ? OR reminder_until_ms > ?) ORDER BY created_ms DESC`).all(taskId, now, now) as unknown as Item[]) {
         byId.set(item.id, item);
       }
     }
     if (address) {
-      for (const item of this.stmt(`SELECT * FROM items WHERE source_ref = ? AND status = 'open' AND snooze_until_ms > ? ORDER BY created_ms DESC`).all(address, now) as unknown as Item[]) {
+      for (const item of this.stmt(`SELECT * FROM items WHERE source_ref = ? AND status = 'open' AND (snooze_until_ms > ? OR reminder_until_ms > ?) ORDER BY created_ms DESC`).all(address, now, now) as unknown as Item[]) {
         byId.set(item.id, item);
       }
     }
