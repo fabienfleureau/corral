@@ -139,7 +139,9 @@ export interface WorkerBackend {
 
   /** Start an agent for a task (worktrees included when start.git is set). */
   start(start: WorkerStart): Promise<WorkerSession>;
-  list(): Promise<WorkerSession[]>;
+  /** Live sessions by default; `includeFinished` adds the ones the backend
+   *  already archived, which is the only way the history stays reachable. */
+  list(options?: { includeFinished?: boolean }): Promise<WorkerSession[]>;
   /** Strict lookup propagates backend failures and uses null for a missing session. */
   get(address: string, options?: { strict?: boolean }): Promise<WorkerSession | null>;
   /** Original prompt if the first turn failed before the worker started. */

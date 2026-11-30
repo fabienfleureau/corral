@@ -186,7 +186,7 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   raw shell transcripts in the browser, and never includes the verbatim agent
   output drawer. Check the result before pasting it into Slack, Jira or GitHub;
   nothing is uploaded by Corral ([ADR 0028](adr/0028-focused-task-actions.md)).
-- **Sessions** — the omnigent sessions Corral knows about, with a link out to each.
+- **Sessions** — the omnigent sessions Corral knows about, live ones plus the finished ones omnigent archived (the **Live**, **Finished** and **All** chips), with a link out to each and the scheduled orphan diagnosis below.
 - **Usage** — Claude Code, Codex, OpenCode Go and Antigravity spend from local session data,
   quota for those agents and Google (from Antigravity) with weekly/monthly exhaustion
   predictions from each agent's current usage curve, cost per done task, PR

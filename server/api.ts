@@ -1064,12 +1064,21 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
   });
 
   // ---- sessions (live agent sessions) ----
-  on("GET", "/api/sessions", async (_req, res) => {
-    let sessions: Awaited<ReturnType<WorkerBackend["list"]>> = [];
+  // `state=all` also returns the sessions the backend already archived: without
+  // it the page only ever sees the live set, so older sessions are unreachable.
+  // The default stays live-only because the sidebar counts poll this route.
+  on("GET", "/api/sessions", async (_req, res, { url }) => {
+    const stateFilter = url.searchParams.get("state") ?? "live";
+    if (stateFilter !== "live" && stateFilter !== "all") return json(res, 400, { error: "state must be live or all" });
+    let sessions: Awaited<ReturnType<WorkerBackend["list"]>> | null = null;
     try {
-      sessions = await withDeadline(state.backend.list(), BACKEND_LIST_MS, []);
+      sessions = await withDeadline(state.backend.list({ includeFinished: stateFilter === "all" }), BACKEND_LIST_MS, null);
     } catch {
-      /* backend unreachable: report from the db alone */
+      /* backend unreachable: answered below */
+    }
+    if (sessions === null) {
+      // An empty list would read as "no sessions yet" and hide the failure.
+      return json(res, 504, { error: "the agent backend did not answer — the session list is unavailable, try again in a moment" });
     }
     const terminalTaskByAddress = sessions.some((s) => !s.task_id)
       ? new Map(state.db.listTerminals().map((t) => [t.address, t.task_id]))
