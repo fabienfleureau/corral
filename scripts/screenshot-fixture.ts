@@ -1,6 +1,7 @@
 import { Db } from "../server/db.ts";
 import type { Favorite } from "../server/favorites.ts";
 import { prItemBody, type PrInfo } from "../server/pr.ts";
+import type { PrCheckRecurrence } from "../server/pr-ci-recurrence.ts";
 import { classifyPrTriage } from "../server/pr-triage.ts";
 import { STOPPED_RETRY_PIVOT_MS } from "../server/improvement-metrics.ts";
 import { STOPPED_ESCALATED_METRIC } from "../server/stopped-retry.ts";
@@ -586,6 +587,19 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
     threads: [{ id: "note-1", author: "reviewer", body: "Please cover the concurrent refresh case." }],
   });
   const workTriage = classifyPrTriage(workPr);
+  // A named check that failed on three distinct heads: the observe-only PR
+  // item readout from the Liza study's first experiment.
+  const workRecurrence: PrCheckRecurrence = {
+    episode: "name:unit-tests|b1a9e4c",
+    key: "name:unit-tests",
+    name: "unit-tests",
+    shas: ["b1a9e4c", "7d0f2ab", "e53c981"],
+    urls: [
+      "https://github.com/example/project/actions/runs/101",
+      "https://github.com/example/project/actions/runs/102",
+      "https://github.com/example/project/actions/runs/103",
+    ],
+  };
   const items: Item[] = [
     {
       id: "sample-pr-ready",
@@ -612,7 +626,7 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
       status: "open",
       title: "PR needs work: fix(auth): refresh expired session tokens",
       summary: "1 unresolved review comment, 1 failing check",
-      body: prItemBody(workPr, workTriage),
+      body: prItemBody(workPr, workTriage, workRecurrence),
       context: "",
       options: null,
       ready: 0,
