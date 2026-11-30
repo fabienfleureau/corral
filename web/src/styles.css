@@ -2055,6 +2055,15 @@ select:focus {
   gap: 6px;
 }
 
+/* Fork and tangent dialogs: one line saying what the new task starts from. */
+.fork-source,
+.tangent-source {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .merge-source-list {
   display: grid;
   gap: 6px;

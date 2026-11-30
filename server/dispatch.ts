@@ -143,7 +143,11 @@ export function questionConvention(
     : task.kind === "analysis"
     ? [read("analysis.md", "Analyze the evidence and report a digest. Do not change files.")]
     : task.kind === "ops"
-    ? [read("ops.md", "Do the task in this folder. No branch, no commit, no PR. Report what you did to Corral.")]
+    // A tangent is an ops task opened next to a running one: it reads that
+    // task's checkout and answers, and never edits (skills/tangent.md).
+    ? [read(task.tangent_of ? "tangent.md" : "ops.md", task.tangent_of
+      ? "Read-only side question: never edit a file, commit or push. Answer, then report the answer to Corral."
+      : "Do the task in this folder. No branch, no commit, no PR. Report what you did to Corral.")]
     : task.kind === "review"
     ? [read("review.md", "Review the PR/MR. Do not change code. Ask before posting any comment.")]
     : task.kind === "spec"
@@ -457,6 +461,8 @@ export async function dispatchTask(
     branch: noBranch ? null : branch,
     worktree: useWorktree && session.cwd ? session.cwd : null,
     session: session.address,
+    forked_from: task.forked_from ?? null,
+    tangent_of: task.tangent_of ?? null,
     attachments: attachments.length ? attachments.map((a) => `${a.filename} (${formatBytes(a.data.length)})`).join(", ") : undefined,
   }));
 

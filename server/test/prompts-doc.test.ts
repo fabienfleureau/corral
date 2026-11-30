@@ -38,6 +38,8 @@ test("prompts doc: the inline prompt builders are documented", () => {
     ["conflictSection", "server/pr.ts"],
     ["checksSection", "server/pr.ts"],
     ["mergePrompt", "server/task-merge.ts"],
+    ["forkPrompt", "server/task-fork.ts"],
+    ["tangentPrompt", "server/task-fork.ts"],
     ["planRevisionPrompt", "server/multi-repo.ts"],
     ["stoppedRetryPrompt", "server/stopped-retry.ts"],
     ["summarizeText", "server/llm.ts"],

@@ -42,6 +42,7 @@ They are required when a change makes or revisits such a decision.
 | [0031](0031-inbox-item-recap-and-handoff.md) | Accepted | An item carries an agent recap of its thread and can be handed off as a dispatched task |
 | [0032](0032-epic-agent-inbox-escalation.md) | Proposed | Epic agent cycles escalate clarifications, problems, missing specs and failures to one deduplicated inbox item; the reply is the next cycle's instruction |
 | [0033](0033-task-level-reminders-and-agent-waits.md) | Proposed | Deliberate reminders on items and tasks, and agent wait reports that park work with a wake-up |
+| [0034](0034-fork-task-and-tangent-side-thread.md) | Proposed | Fork a task as a second attempt on its own branch; ask a tangent as a read-only side thread |
 
 Records 0001 and 0002 predate this index and retain their original concise text.
 Their status here reflects the repository's existing product rules.

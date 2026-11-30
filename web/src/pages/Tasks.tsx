@@ -6,6 +6,8 @@ import type { ModelOption } from "../task-page";
 import { api } from "../api";
 import { TaskActionsMenu } from "../TaskHistory";
 import { MergeTasksDialog } from "../MergeTasksDialog";
+import { ForkTaskDialog } from "../ForkTaskDialog";
+import { TangentDialog } from "../TangentDialog";
 import { mergedFromIds, mergeSelectionError } from "../task-merge";
 import { toAttachmentInputs } from "../attachment-input";
 import { PromptAttachments } from "../PromptAttachments";
@@ -68,6 +70,10 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
   const [mergeMode, setMergeMode] = useState(false);
   const [mergeIds, setMergeIds] = useState<string[]>([]);
   const [mergeDialog, setMergeDialog] = useState(false);
+  /** The task a fork or tangent dialog is open on, and what the last one did. */
+  const [forkSource, setForkSource] = useState<Task | null>(null);
+  const [tangentSource, setTangentSource] = useState<Task | null>(null);
+  const [workflowNotice, setWorkflowNotice] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
   const { pins, togglePin, isPinned } = usePins("corral.taskPins");
 
   // A deep link (#/tasks?prompt=… or #/tasks?review=…) becomes form state, then
@@ -167,6 +173,16 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
   );
   const mergeBlocker = mergeSelectionError(mergeCandidates);
 
+  const openFork = useCallback((task: Task) => {
+    setWorkflowNotice(null);
+    setForkSource(task);
+  }, []);
+
+  const openTangent = useCallback((task: Task) => {
+    setWorkflowNotice(null);
+    setTangentSource(task);
+  }, []);
+
   const toggleTaskPin = useCallback((taskId: string) => {
     togglePin({ kind: "task", id: taskId });
   }, [togglePin]);
@@ -244,7 +260,7 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
         {open ? (
           <div className="task-group-body">
             {members.map((task) => (
-              <TaskRow key={task.id} task={task} focused={task.id === focusedTaskId} pinned={isPinned({ kind: "task", id: task.id })} onTogglePin={toggleTaskPin} onInspect={inspectTask} repos={sortedRepos} targets={targets} quotas={quotas} agentOptions={agentOptions} catalog={catalog} modelFacts={modelFacts} providerModels={providerModels} reviewers={reviewers} version={eventVersion} refresh={refresh} parentTitle={task.parent_task_id ? parentLabel(tasks, task.parent_task_id) : null} repeatTitle={task.repeat_of ? repeatLabel(tasks, task.repeat_of) : null} retryTitle={task.retry_of ? repeatLabel(tasks, task.retry_of) : null} mergedIntoTitles={task.merged_into ? repeatLabel(tasks, task.merged_into) : null} mergedFromTitles={mergedFromIds(task).map((id) => repeatLabel(tasks, id))} selectable={mergeMode} selected={mergeIds.includes(task.id)} onToggleSelect={toggleMergeId} />
+              <TaskRow key={task.id} task={task} focused={task.id === focusedTaskId} pinned={isPinned({ kind: "task", id: task.id })} onTogglePin={toggleTaskPin} onInspect={inspectTask} repos={sortedRepos} targets={targets} quotas={quotas} agentOptions={agentOptions} catalog={catalog} modelFacts={modelFacts} providerModels={providerModels} reviewers={reviewers} version={eventVersion} refresh={refresh} parentTitle={task.parent_task_id ? parentLabel(tasks, task.parent_task_id) : null} repeatTitle={task.repeat_of ? repeatLabel(tasks, task.repeat_of) : null} retryTitle={task.retry_of ? repeatLabel(tasks, task.retry_of) : null} mergedIntoTitles={task.merged_into ? repeatLabel(tasks, task.merged_into) : null} mergedFromTitles={mergedFromIds(task).map((id) => repeatLabel(tasks, id))} forkedFromTitle={task.forked_from ? repeatLabel(tasks, task.forked_from) : null} tangentOfTitle={task.tangent_of ? repeatLabel(tasks, task.tangent_of) : null} onFork={openFork} onTangent={openTangent} selectable={mergeMode} selected={mergeIds.includes(task.id)} onToggleSelect={toggleMergeId} />
             ))}
           </div>
         ) : null}
@@ -336,6 +352,40 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
           }}
         />
       ) : null}
+      {forkSource ? (
+        <ForkTaskDialog
+          source={forkSource}
+          onClose={() => setForkSource(null)}
+          onDone={(taskId, dispatchError) => {
+            setForkSource(null);
+            refresh();
+            setWorkflowNotice(dispatchError
+              ? { kind: "warn", text: `Fork created, but it did not start: ${dispatchError}` }
+              : { kind: "ok", text: "Fork created." });
+            inspectTask(taskId);
+          }}
+        />
+      ) : null}
+      {tangentSource ? (
+        <TangentDialog
+          source={tangentSource}
+          onClose={() => setTangentSource(null)}
+          onDone={(taskId, dispatchError) => {
+            setTangentSource(null);
+            refresh();
+            setWorkflowNotice(dispatchError
+              ? { kind: "warn", text: `Tangent created, but it did not start: ${dispatchError}` }
+              : { kind: "ok", text: "Tangent asked — its answer arrives in the inbox." });
+            inspectTask(taskId);
+          }}
+        />
+      ) : null}
+      {workflowNotice ? (
+        <div className={`plan-approve-notice plan-approve-notice-${workflowNotice.kind}`} role={workflowNotice.kind === "warn" ? "alert" : "status"}>
+          <span>{workflowNotice.text}</span>
+          <button type="button" className="btn" onClick={() => setWorkflowNotice(null)}>Dismiss</button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -363,6 +413,10 @@ function TaskRow({
   retryTitle,
   mergedIntoTitles,
   mergedFromTitles,
+  forkedFromTitle,
+  tangentOfTitle,
+  onFork,
+  onTangent,
   selectable,
   selected,
   onToggleSelect,
@@ -383,6 +437,14 @@ function TaskRow({
   mergedIntoTitles: string | null;
   /** Labels of the tasks this one absorbed by merging them. */
   mergedFromTitles: string[];
+  /** Label of the task this one forks, or null. */
+  forkedFromTitle: string | null;
+  /** Label of the task this tangent answers, or null. */
+  tangentOfTitle: string | null;
+  /** Open the fork dialog: a second attempt on its own branch and PR. */
+  onFork: (task: Task) => void;
+  /** Open the tangent dialog: a read-only side question. */
+  onTangent: (task: Task) => void;
   /** Merging: rows can be picked instead of opened. */
   selectable: boolean;
   selected: boolean;
@@ -577,6 +639,16 @@ function TaskRow({
               merged into {mergedIntoTitles}
             </a>
           ) : null}
+          {task.forked_from && forkedFromTitle ? (
+            <a href={`#/tasks?task=${encodeURIComponent(task.forked_from)}`} className="badge badge-review" title="A second attempt at another task's work: it branches from that task's branch and opens its own PR">
+              fork of {forkedFromTitle}
+            </a>
+          ) : null}
+          {task.tangent_of && tangentOfTitle ? (
+            <a href={`#/tasks?task=${encodeURIComponent(task.tangent_of)}`} className="badge badge-mute" title="A read-only side question asked next to that task; its answer is reported here">
+              tangent on {tangentOfTitle}
+            </a>
+          ) : null}
           {mergedFromTitles.length > 0 ? (
             <a href={`#/tasks?task=${encodeURIComponent(task.id)}`} className="badge badge-review" title={`Merged from: ${mergedFromTitles.join(" · ")}`}>
               merges {mergedFromTitles.length} {mergedFromTitles.length === 1 ? "task" : "tasks"}
@@ -602,7 +674,7 @@ function TaskRow({
               if (result.url) window.open(result.url, "_blank", "noopener");
             })} disabled={busy !== null}>Open session</button>
           ) : null}
-          <TaskActionsMenu task={task} version={version} disabled={busy !== null} />
+          <TaskActionsMenu task={task} version={version} disabled={busy !== null} onFork={onFork} onTangent={onTangent} />
           <span className="time muted" title={formatTs(task.updated_ms)}>
             {timeAgo(task.updated_ms)}
           </span>

@@ -20,6 +20,8 @@ import { parseGrillRound, formatGrillAnswers } from "../grill-format";
 import { QuestionReply } from "../QuestionReply";
 import { GrillRoundDialog } from "../GrillRoundDialog";
 import { TaskActionsMenu, useTaskHistory } from "../TaskHistory";
+import { ForkTaskDialog } from "../ForkTaskDialog";
+import { TangentDialog } from "../TangentDialog";
 import { ActionStatus, ActionsMenu, type ActionItem } from "../ActionsMenu";
 import { useMarkdownCopy } from "../RedactedMarkdown";
 import { SnoozeButton } from "../SnoozeButton";
@@ -153,13 +155,22 @@ function ForcePrRefresh({ task, onChecked }: { task: Task; onChecked: () => void
 }
 
 /** Report-level actions: history and the redacted copy share one overflow button. */
-function ReportActionsMenu({ item, task, version = 0, disabled = false }: { item: Item; task: Task | null; version?: number; disabled?: boolean }) {
+function ReportActionsMenu({ item, task, version = 0, disabled = false, onFork, onTangent }: {
+  item: Item;
+  task: Task | null;
+  version?: number;
+  disabled?: boolean;
+  onFork?: (task: Task) => void;
+  onTangent?: (task: Task) => void;
+}) {
   const title = task ? task.title || task.prompt.trim().split("\n")[0] || "Untitled task" : itemDisplayTitle(item.title);
   const { show, dialog } = useTaskHistory(task?.id ?? "", title, version);
   const markdown = useMemo(() => inboxReportMarkdown(item, task), [item, task]);
   const { copy, status } = useMarkdownCopy(markdown);
   const items: ActionItem[] = [];
   if (task) items.push({ label: "History", onSelect: show, title: "Every recorded event on this task" });
+  if (task && onFork) items.push({ label: "Fork task…", onSelect: () => onFork(task), title: "Start a second attempt on its own branch and PR, in a sibling worktree" });
+  if (task && onTangent) items.push({ label: "Ask a tangent…", onSelect: () => onTangent(task), title: "Ask a side question in a read-only task: the answer arrives here, the coding session is left alone" });
   items.push({ label: "Copy Markdown", onSelect: copy, title: "Copy redacted Markdown for Slack, Jira or GitHub" });
   return (
     <>
@@ -227,6 +238,10 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const [planConflict, setPlanConflict] = useState<PlanStaleConflict | null>(null);
   const [approvePlanBusy, setApprovePlanBusy] = useState(false);
   const [planNotice, setPlanNotice] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
+  /** The task a fork or tangent dialog is open on, and what the last one did. */
+  const [forkSource, setForkSource] = useState<Task | null>(null);
+  const [tangentSource, setTangentSource] = useState<Task | null>(null);
+  const [workflowNotice, setWorkflowNotice] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
 
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -235,6 +250,16 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   }, []);
 
   const clearPlanConflict = useCallback(() => setPlanConflict(null), []);
+
+  const openFork = useCallback((task: Task) => {
+    setWorkflowNotice(null);
+    setForkSource(task);
+  }, []);
+
+  const openTangent = useCallback((task: Task) => {
+    setWorkflowNotice(null);
+    setTangentSource(task);
+  }, []);
 
   // A different item must not inherit an open interview round or stale plan notice.
   useEffect(() => {
@@ -819,7 +844,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   </button>
                 ) : <span className="muted">No session available.</span>}
                 <RequestArtifact key={selectedTask.id} task={selectedTask} />
-                <TaskActionsMenu task={selectedTask} version={eventVersion} disabled={actionsLocked} />
+                <TaskActionsMenu task={selectedTask} version={eventVersion} disabled={actionsLocked} onFork={openFork} onTangent={openTangent} />
                 <button className="btn" disabled={actionsLocked} onClick={() => void archiveTask(selectedTask)} title="Archive this task and its session in Omnigent when it has one">
                   Archive task
                 </button>
@@ -1006,7 +1031,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   </>
                 ) : null}
                 {linkedTask ? <RequestArtifact key={linkedTask.id} task={linkedTask} /> : null}
-                <ReportActionsMenu item={selected} task={linkedTask} version={eventVersion} disabled={actionsLocked} />
+                <ReportActionsMenu item={selected} task={linkedTask} version={eventVersion} disabled={actionsLocked} onFork={openFork} onTangent={openTangent} />
                 <button
                   className="btn"
                   onClick={() => void runAction(() => api.resolveItem(selected.id))}
@@ -1143,6 +1168,38 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
           </>
         )}
       </div>
+      {forkSource ? (
+        <ForkTaskDialog
+          source={forkSource}
+          onClose={() => setForkSource(null)}
+          onDone={(taskId, dispatchError) => {
+            setForkSource(null);
+            refresh();
+            setWorkflowNotice(dispatchError
+              ? { kind: "warn", text: `Fork created, but it did not start: ${dispatchError}` }
+              : { kind: "ok", text: `Fork created — its task is ${taskId.slice(0, 8)}.` });
+          }}
+        />
+      ) : null}
+      {tangentSource ? (
+        <TangentDialog
+          source={tangentSource}
+          onClose={() => setTangentSource(null)}
+          onDone={(taskId, dispatchError) => {
+            setTangentSource(null);
+            refresh();
+            setWorkflowNotice(dispatchError
+              ? { kind: "warn", text: `Tangent created, but it did not start: ${dispatchError}` }
+              : { kind: "ok", text: `Tangent asked — its answer arrives here as a new item (task ${taskId.slice(0, 8)}).` });
+          }}
+        />
+      ) : null}
+      {workflowNotice ? (
+        <div className={`plan-approve-notice plan-approve-notice-${workflowNotice.kind}`} role={workflowNotice.kind === "warn" ? "alert" : "status"}>
+          <span>{workflowNotice.text}</span>
+          <button type="button" className="btn" onClick={() => setWorkflowNotice(null)}>Dismiss</button>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -217,6 +217,12 @@ export interface Task {
   reminder_note?: string | null;
   /** Deliberate reminders set, tracked apart from the inbox `snooze_count`. */
   reminder_count?: number;
+  /** The task this one forks: a second attempt at the same work, on its own
+   *  branch and PR, branched from that task's branch (server/task-fork.ts). */
+  forked_from?: string | null;
+  /** The task this side question belongs to: a read-only `ops` task opened on
+   *  that task's folder or worktree, answered in the inbox (server/task-fork.ts). */
+  tangent_of?: string | null;
   status: TaskStatus;
   terminal_address: string | null;
   exit_code: number | null;

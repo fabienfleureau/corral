@@ -49,6 +49,10 @@ export type Task = {
   reminder_note?: string | null;
   /** Deliberate reminders set, tracked apart from the inbox snooze count. */
   reminder_count?: number;
+  /** The task this one forks: a second attempt on its own branch and PR. */
+  forked_from?: string | null;
+  /** The task this side question belongs to (a read-only ops task). */
+  tangent_of?: string | null;
   /** 1 once the ticket left its epic in Jira. */
   epic_out?: number;
   /** Resolved review command, frozen at dispatch; null when none. */

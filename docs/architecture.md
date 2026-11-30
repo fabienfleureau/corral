@@ -48,6 +48,7 @@ through the API. The diagram groups responsibilities, not separate services.
 | Jira and epics | [`server/jira.ts`](../server/jira.ts) handles Jira HTTP; [`server/jira-status.ts`](../server/jira-status.ts) advances lifecycle stages; [`server/epic.ts`](../server/epic.ts) syncs epic metadata, Jira child tickets (`epic_tickets`) and dependency links without creating Corral tasks ([ADR 0018](adr/0018-epic-agent-creates-tasks.md)); [`server/epic-orchestration.ts`](../server/epic-orchestration.ts) coordinates epic launch; [`server/epic-agent.ts`](../server/epic-agent.ts) runs opted-in autonomous epic implementation cycles with workspace memory in `.corral/epic-<key>-memory.md` ([ADR 0017](adr/0017-epic-autonomous-agent.md)) and operates real Corral tasks (creating, launching/dispatching, instructing, checking PRs and moving statuses) via Corral's HTTP API ([ADR 0020](adr/0020-epic-agent-operates-corral-tasks.md)); a cycle that flags clarifications, problems, missing specs or fails raises one deduplicated `escalation` inbox item whose reply becomes the next cycle's one-time instruction ([ADR 0032](adr/0032-epic-agent-inbox-escalation.md)) |
 | Persistence | [`server/db.ts`](../server/db.ts) owns schema, migrations and queries; [`server/task-events.ts`](../server/task-events.ts) records task history |
 | Merging tasks | [`server/task-merge.ts`](../server/task-merge.ts) validates a merge, builds the deterministic digest of the absorbed tasks and writes it into the merged task's description at creation (no LLM call, no dispatch-time injection), then links and archives the sources ([ADR 0030](adr/0030-merge-tasks-into-one.md)) |
+| Fork and tangent | [`server/task-fork.ts`](../server/task-fork.ts) builds a fork's prompt (a second `code` task branched from the source's own branch, with its description and handoff) and a tangent's (a read-only `ops` task on the source's worktree or folder), links both back to the source and writes the prompt into the new task's description at creation; `skills/tangent.md` is the tangent's dispatch convention ([ADR 0034](adr/0034-fork-task-and-tangent-side-thread.md)) |
 | Agent instructions | [`skills/`](../skills) holds injected conventions; [`docs/prompts.md`](prompts.md) registers file-based and inline prompts |
 | KPI monitoring | [`server/kpi.ts`](../server/kpi.ts) schedules opted-in, independent KPI analysis cycles, collects typed evidence from worker outcomes, keeps a bounded report memory, the measurement history and an optional goal baseline in SQLite and a per-KPI note in the working directory ([ADR 0005](adr/0005-kpi-scheduling-and-memory.md), [ADR 0008](adr/0008-kpi-memory-file.md)); a cycle's agent comes from a configured favorite and an arbitrary working directory ([ADR 0007](adr/0007-kpi-favorite-and-working-directory.md)) |
 | KPI artifacts | [`server/kpi-artifact.ts`](../server/kpi-artifact.ts) turns saved KPI reports into a private Claude artifact request with the sections chosen on the page; it dispatches an `ops` task so the URL comes back through the inbox ([ADR 0013](adr/0013-kpi-status-artifacts.md)) |
@@ -68,7 +69,10 @@ when a concrete change needs a narrower responsibility.
 
 1. The API stores a task, or imports it from Jira, or creates one that merges
    earlier tasks on the same topic: that merge summarizes each absorbed task in
-   the new description, and the absorbed rows become archived sources.
+   the new description, and the absorbed rows become archived sources. A fork or
+   a tangent is created the same way, from an existing task: the fork branches
+   from that task's own branch, the tangent reads its worktree read-only, and
+   both carry the new prompt in their description from creation.
    Dispatch assembles its prompt, convention files, optional reviewer command,
    settings, and attachments.
 2. `dispatchTask` asks `WorkerBackend.start` for a session. For a code task,
