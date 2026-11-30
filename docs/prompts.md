@@ -76,7 +76,9 @@ What each one is for:
 
 - **`question-report.md`** — the report contract: commit, push, open the PR/MR,
   write a `## Handoff`, then POST `kind: "done"` to `/api/reports`; POST
-  `kind: "question"` (with one-click `options`) only when genuinely blocked.
+  `kind: "question"` (with one-click `options`) only when genuinely blocked; POST
+  `kind: "wait"` with `until_ms` (or an ISO `wake_at`) and a `note` to park work
+  that depends on an external event instead of idling or polling.
 - **`ops.md`** — the no-PR convention for a task that uses a folder as context: carry out the request, do not branch, commit, push or open a PR, and report the result with a `## Handoff`.
 - **`pr-loop.md`** — the PR loop: comparable before/after screenshots for UI
   changes, keeping the PR/MR title and description current after every push
@@ -307,7 +309,10 @@ implementing epic tasks outside Corral. It also instructs the agent to report
 any problems, missing specifications/information and clarification requests
 without guessing, run E2E tests whenever possible (recording commands and gaps),
 update the durable workspace memory file, and end with one structured JSON
-report rendered on the Epic page.
+report rendered on the Epic page. When the only remaining work is an external
+wait, the report carries `wait: {until, note}` instead: Corral delays the next
+automatic cycle until then and surfaces an inbox reminder when it is due, so the
+agent stops instead of idling or burning tokens.
 
 The one-time instruction is not only the Epic page form: a reply to the epic's
 inbox escalation (`POST /api/items/:id/reply` on an `escalation` item, per

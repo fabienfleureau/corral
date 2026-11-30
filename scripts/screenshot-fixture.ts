@@ -92,6 +92,14 @@ export function seedScreenshotData(db: Db): void {
     created_ms: now - 14 * 60_000, updated_ms: now - 14 * 60_000,
   });
 
+  // A deliberate reminder on a running task (ADR 0033): the row shows it and
+  // the overflow menu offers to change or clear it.
+  db.updateTask("sample-running", {
+    reminder_until_ms: Date.now() + 3 * 3_600_000,
+    reminder_note: "Check the review comments after the deploy",
+    reminder_count: 1,
+  }, false);
+
   db.insertSessionCleanupRun({
     id: "sample-cleanup-1",
     ran_ms: now - 12 * 60_000,
@@ -674,6 +682,33 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
       updated_ms: now - 30_000,
       resolved_ms: null,
       snooze_until_ms: null,
+      // A deliberate reminder that came due: the row says so instead of
+      // looking like a fresh question.
+      reminder_until_ms: now - 60_000,
+      reminder_note: "Waiting on the platform team's shortcut decision",
+      reminder_count: 1,
+    },
+    {
+      id: "sample-wait",
+      kind: "wait",
+      status: "open",
+      title: "Waiting for the staging deploy to finish",
+      summary: "Check the deploy before the next cycle",
+      body: "The agent parked this work until the staging deploy finishes instead of polling it.",
+      context: "",
+      options: null,
+      ready: 1,
+      source_ref: null,
+      task_id: null,
+      structured: 1,
+      created_ms: now - 4 * 60 * 60_000,
+      updated_ms: now - 4 * 60 * 60_000,
+      resolved_ms: null,
+      snooze_until_ms: null,
+      // Future, so the item waits under Snoozed until it is due.
+      reminder_until_ms: Date.now() + 4 * 3_600_000,
+      reminder_note: "Check the deploy before the next cycle",
+      reminder_count: 1,
     },
     {
       id: "sample-stopped-question",

@@ -14,6 +14,7 @@ import { detailRows, KIND_LABELS, taskHistoryMarkdown } from "./redacted-export"
 import type { Task, TaskEvent, TaskEventKind } from "./types";
 import { errText, formatTs } from "./util";
 import { Spinner } from "./ui";
+import { ReminderDialog } from "./ReminderDialog";
 
 const ICONS: Record<TaskEventKind, ReactNode> = {
   created: (
@@ -212,6 +213,7 @@ export function TaskActionsMenu({ task, version = 0, disabled = false }: { task:
   const title = task.title || task.prompt.trim().split("\n")[0] || "Untitled task";
   const { show, dialog } = useTaskHistory(task.id, title, version);
   const { copy, status } = useMarkdownCopy(task.prompt);
+  const [reminderOpen, setReminderOpen] = useState(false);
   return (
     <>
       <ActionsMenu
@@ -220,9 +222,21 @@ export function TaskActionsMenu({ task, version = 0, disabled = false }: { task:
         items={[
           { label: "History", onSelect: show, title: "Every recorded event on this task" },
           { label: "Copy description", onSelect: copy, title: "Copy the task description as markdown", disabled: !task.prompt.trim() },
+          { label: "Remind me…", onSelect: () => setReminderOpen(true), title: "Get a wake-up at a time you choose; not counted as a snooze" },
         ]}
       />
       <ActionStatus>{status}</ActionStatus>
+      {reminderOpen ? (
+        <ReminderDialog
+          kind="task"
+          id={task.id}
+          title={title}
+          untilMs={task.reminder_until_ms ?? null}
+          note={task.reminder_note ?? null}
+          onSaved={() => undefined}
+          onClose={() => setReminderOpen(false)}
+        />
+      ) : null}
       {dialog}
     </>
   );

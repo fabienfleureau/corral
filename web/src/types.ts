@@ -43,6 +43,12 @@ export type Task = {
   merged_from?: string | null;
   /** The merged task that absorbed this one: it is superseded. */
   merged_into?: string | null;
+  /** A deliberate wake-up: the Tasks page shows it and never counts as a snooze. */
+  reminder_until_ms?: number | null;
+  /** Optional note shown with the reminder. */
+  reminder_note?: string | null;
+  /** Deliberate reminders set, tracked apart from the inbox snooze count. */
+  reminder_count?: number;
   /** 1 once the ticket left its epic in Jira. */
   epic_out?: number;
   /** Resolved review command, frozen at dispatch; null when none. */
@@ -56,7 +62,7 @@ export type Task = {
 
 export type Item = {
   id: string;
-  kind: "question" | "pr" | "digest" | "plan" | "launch" | "amendment" | "escalation";
+  kind: "question" | "pr" | "digest" | "plan" | "launch" | "amendment" | "escalation" | "wait";
   status: "open" | "resolved" | "archived";
   title: string;
   summary: string; // structured summary ("" until summarized)
@@ -77,6 +83,9 @@ export type Item = {
   snooze_count?: number; // times the human snoozed it; 2+ is flagged and sorted first
   decision?: string | null; // the decision this item needs, in the human's words (focus view)
   next_step?: string | null; // where to resume next time; cleared once answered or archived
+  reminder_until_ms?: number | null; // a deliberate wake-up; hides the item like a snooze but is not counted as one
+  reminder_note?: string | null; // optional note shown with the reminder
+  reminder_count?: number; // deliberate reminders set, tracked apart from snooze_count
 };
 
 export type SessionInfo = {

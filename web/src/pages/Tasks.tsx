@@ -16,7 +16,7 @@ import { usePeakNow } from "../use-peak-now";
 import type { HarnessModels, ModelFactsReport, ModelSelection } from "../model-indicators";
 import { favoritesFor, repoContext } from "../favorite-context";
 import { reviewerBlocked, reviewerBySummary, reviewerOptionLabel } from "../reviewers";
-import { errText, formatTs, isPrUrl, prLabel, timeAgo } from "../util";
+import { errText, formatTs, isPrUrl, prLabel, shortWhen, timeAgo } from "../util";
 import { Chevron, ExternalLinkIcon, Spinner } from "../ui";
 import { batchImportItems } from "../jira-import";
 import type { ImportSettings } from "../jira-import";
@@ -548,6 +548,14 @@ function TaskRow({
           <span className={`badge status-${task.status}`} title={task.worktree_path ? `Worktree: ${task.worktree_path}` : undefined}>{task.status}</span>
           <TaskIdButton id={task.id} />
           {task.outcome ? <span className={`badge outcome-${task.outcome}`} title={OUTCOME_TITLE[task.outcome]}>{OUTCOME_LABEL[task.outcome]}</span> : null}
+          {task.reminder_until_ms ? (
+            <span
+              className={`badge ${task.reminder_until_ms > now.getTime() ? "badge-reminder" : "badge-reminder badge-reminder-due"}`}
+              title={task.reminder_note ? `${task.reminder_note} · ${formatTs(task.reminder_until_ms)}` : formatTs(task.reminder_until_ms)}
+            >
+              {task.reminder_until_ms > now.getTime() ? `reminder ${shortWhen(task.reminder_until_ms)}` : "reminder due"}
+            </span>
+          ) : null}
           {review ? <span className="badge badge-review" title="Reviews the linked PR/MR; comments are published after your approval">review</span> : null}
           {review && task.review_outcome === "published" ? <span className="badge badge-ready" title="You approved comments and the agent reported the review done">comments published</span> : null}
           {review && task.review_outcome === "skipped" ? <span className="badge badge-mute" title="Declined, or the publish question was closed without a reply: no comments were approved">comments not published</span> : null}

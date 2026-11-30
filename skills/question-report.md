@@ -55,6 +55,24 @@ curl -s -X POST "{corral_url}/api/reports" \
 Then **wait** for the answer to arrive as input. Keep working only on parts that
 are not blocked by the question.
 
+## Waiting on something external: park it, do not poll
+
+When the next step depends on something outside your control — a deploy
+finishing, CI, a review, a vendor — stop instead of idling, sleeping or polling.
+Report a wait; Corral hides it until the chosen time, then puts it back in the
+inbox and on the task:
+
+```sh
+curl -s -X POST "{corral_url}/api/reports" \
+  -H "Authorization: Bearer {corral_token}" \
+  -H "Content-Type: application/json" \
+  -d "{\"task_id\":\"{task_id}\",\"kind\":\"wait\",\"title\":\"<what you are waiting for>\",\"body\":\"<what to check when it is due>\",\"until_ms\":<epoch ms>,\"note\":\"<short note>\"}"
+```
+
+Pick the time the wait should be over, not a polling interval. Use an ISO
+`wake_at` instead of `until_ms` if that is easier. Do not report a wait while
+there is still unblocked work you can do now.
+
 If `curl` is unavailable, just ask in your output and stop — Corral's fallback
 capture will pick you up when you go idle.
 
