@@ -206,6 +206,11 @@ export interface Task {
   /** A task archived or failed in the 24 h before this one was created, with
    *  the same normalized label: the human gave up on it and started over. */
   retry_of?: string | null;
+  /** JSON array of the task ids this task absorbed (see server/task-merge.ts):
+   *  the merged task carries their work in its prompt. */
+  merged_from?: string | null;
+  /** The merged task that absorbed this one: this task is superseded. */
+  merged_into?: string | null;
   status: TaskStatus;
   terminal_address: string | null;
   exit_code: number | null;

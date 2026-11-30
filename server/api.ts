@@ -58,6 +58,7 @@ import { handleMcp, instructTask, InstructError } from "./agent-control.ts";
 import { cleanupFinishedTask } from "./worktree-cleanup.ts";
 import { reviewQuestionClosed, reviewReplied } from "./review-outcome.ts";
 import { findRepeatOf, findRetryOf, RETRY_WINDOW_MS } from "./repeat.ts";
+import { defaultMergeTitle, mergePrompt, mergeSources, mergedIntoMessage, MergeError } from "./task-merge.ts";
 
 /** The skills prompt carries more evidence than a summary: allow a longer assistant call. */
 export const SKILLS_ANALYSIS_TIMEOUT_MS = 300_000;
@@ -666,6 +667,77 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     state.hub.broadcast("task.updated", created);
     json(res, 200, created);
   }, MAX_TASK_BODY_BYTES);
+
+  // Merge several tasks opened on one topic into one task that carries their
+  // work, and supersede the sources (server/task-merge.ts).
+  on("POST", "/api/tasks/merge", async (_req, res, { body }) => {
+    const b = (body ?? {}) as { ids?: unknown; title?: unknown; prompt?: unknown; archive_sources?: unknown };
+    let sources: Task[];
+    try {
+      sources = mergeSources(state.db, Array.isArray(b.ids) ? b.ids : []);
+    } catch (err) {
+      if (err instanceof MergeError) return json(res, err.status, { error: err.message });
+      return json(res, 500, { error: String(err) });
+    }
+    const newest = [...sources].sort((a, b) => b.created_ms - a.created_ms)[0];
+    // Sources are superseded by default: keeping both lists is the noise a
+    // merge is meant to remove.
+    const archiveSources = b.archive_sources !== false;
+    const now = Date.now();
+    const task: Task = {
+      id: randomUUID(),
+      title: (typeof b.title === "string" ? b.title.trim() : "") || defaultMergeTitle(sources),
+      prompt: mergePrompt(state.db, sources, typeof b.prompt === "string" ? b.prompt : ""),
+      // A merge converges work into one deliverable, so it lands as a code task
+      // in the sources' repository whatever their kinds were.
+      kind: "code",
+      repo_path: newest.repo_path,
+      target: newest.target,
+      target_state: "suggested",
+      agent: newest.agent ?? null,
+      model: newest.model ?? null,
+      reasoning: newest.reasoning ?? null,
+      base_branch: newest.base_branch ?? null,
+      branch: null,
+      worktree_path: null,
+      assignee: newest.assignee ?? null,
+      jira_key: null,
+      jira_url: null,
+      jira_parent_key: null,
+      pr_url: null,
+      pr_meta: null,
+      merged_from: JSON.stringify(sources.map((source) => source.id)),
+      status: "open",
+      terminal_address: null,
+      exit_code: null,
+      created_ms: now,
+      updated_ms: now,
+    };
+    state.db.insertTaskWithAttachments(task, []);
+    state.db.reward("task", task.id);
+    state.db.recordMetric("task.created", task.id, { source: "merge", merged_from: sources.length });
+    logTaskEvent(state.db, task.id, "created", `Task created by merging ${sources.length} tasks`, {
+      source: "merge",
+      kind: "code",
+      repo: task.repo_path,
+      merged_from: sources.map((source) => source.id).join(", "),
+    });
+    for (const source of sources) {
+      const patch: Partial<Task> = { merged_into: task.id };
+      if (archiveSources && source.status !== "archived") patch.status = "archived";
+      state.db.updateTask(source.id, patch);
+      logTaskEvent(state.db, source.id, "status", mergedIntoMessage(task), { merged_into: task.id, archive_sources: archiveSources });
+      // An agent still running on a superseded task must not keep working on
+      // it: archive its session like the task row's own archive action does.
+      if (archiveSources && source.terminal_address && state.backend.archive) {
+        await state.backend.archive(source.terminal_address).catch(() => undefined);
+      }
+      state.hub.broadcast("task.updated", state.db.getTask(source.id));
+    }
+    const created = state.db.getTask(task.id) ?? task;
+    state.hub.broadcast("task.updated", created);
+    json(res, 200, { task: created, merged: sources.map((source) => source.id) });
+  });
 
   on("GET", "/api/tasks/:id/attachments", (_req, res, { params }) => {
     if (!state.db.getTask(params.id)) return json(res, 404, { error: "task not found" });

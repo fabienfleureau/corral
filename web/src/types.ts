@@ -39,6 +39,10 @@ export type Task = {
   repeat_of?: string | null;
   /** An archived or failed task with the same label that this one retries. */
   retry_of?: string | null;
+  /** JSON array of the task ids this task absorbed when the human merged them. */
+  merged_from?: string | null;
+  /** The merged task that absorbed this one: it is superseded. */
+  merged_into?: string | null;
   /** 1 once the ticket left its epic in Jira. */
   epic_out?: number;
   /** Resolved review command, frozen at dispatch; null when none. */

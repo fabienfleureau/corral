@@ -25,6 +25,17 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   Every task row shows a short **ID** (the first eight characters of its UUID);
   click it to copy the full UUID, so a task can be cited when asking an agent
   to analyse a problem.
+- **Merging tasks** — when several tasks ended up on one topic, **Merge tasks…**
+  turns rows into checkboxes; pick two or more (same repository, up to 12) and
+  **Merge into one task…** creates one `code` task that carries their work. The
+  form names it, says in your words what the merge is for, and archives the
+  sources by default — a source that is still running is archived with its
+  session. The merged description holds your note, then a deterministic digest of
+  each source: state and outcome, PR/MR, branch, what was asked, what you added
+  while it ran, and the agent's handoff. Nothing is dispatched: read or edit it,
+  then dispatch as usual and land the topic as one PR. Sources keep their
+  history and PR links and show **merged into …**; the merged row shows
+  **merges N tasks** ([ADR 0030](adr/0030-merge-tasks-into-one.md)).
 - **Agent control (MCP)** — an agent can check what waits next, triage the
   inbox, create an open task, and give an instruction on a task by id or title.
   Seven tools are served over the authenticated HTTP API (`corral_next`,

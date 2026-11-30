@@ -2044,6 +2044,75 @@ select:focus {
   scroll-margin-block: 2rem;
 }
 
+/* Merge mode: rows become pickable and a sticky bar offers to merge the picks. */
+.task-row-selected {
+  background: var(--accent-soft);
+}
+
+.merge-pick {
+  flex: none;
+  inline-size: auto;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.merge-bar {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-block: 12px 4px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-sunken);
+  box-shadow: 0 -6px 24px rgba(16, 20, 26, 0.1);
+}
+
+.merge-bar-count {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.merge-bar-actions {
+  display: flex;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.merge-sources {
+  display: grid;
+  gap: 6px;
+}
+
+.merge-source-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-inline-start: 20px;
+}
+
+.merge-source-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.merge-source-label {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .merge-bar .btn { transition: transform 100ms ease-out; }
+  .merge-bar .btn:active:not(:disabled) { transform: scale(0.97); }
+}
+
 .task-main {
   flex: 1;
   min-width: 0;
