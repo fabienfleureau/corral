@@ -30,8 +30,19 @@ const ACTION_LABEL: Record<SessionCleanupAction, string> = {
   warning: "warning",
 };
 
+/** Live sessions first: the page opens on what is running, the history is one
+ *  chip away. A finished session is one the backend archived. */
+type SessionFilter = "live" | "finished" | "all";
+
+const SESSION_FILTERS: { key: SessionFilter; label: string }[] = [
+  { key: "live", label: "Live" },
+  { key: "finished", label: "Finished" },
+  { key: "all", label: "All" },
+];
+
 export function SessionsPage({ eventVersion }: { eventVersion: number }) {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [filter, setFilter] = useState<SessionFilter>("live");
   const [cleanup, setCleanup] = useState<SessionCleanupStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +53,9 @@ export function SessionsPage({ eventVersion }: { eventVersion: number }) {
 
   const loadAll = useCallback(async () => {
     const [listRes, cleanupRes] = await Promise.allSettled([
-      api.listSessions(),
+      // Finished sessions too: a live-only request leaves every session the
+      // backend archived invisible, which is what made old ones unreachable.
+      api.listSessions({ includeFinished: true }),
       api.getSessionCleanup(),
     ]);
     if (listRes.status === "fulfilled") {
@@ -100,13 +113,25 @@ export function SessionsPage({ eventVersion }: { eventVersion: number }) {
   const reasonEntries = lastRun
     ? (Object.entries(lastRun.by_reason) as [SessionCleanupReason, number][]).filter(([, n]) => n > 0)
     : [];
+  const liveCount = sessions.filter((s) => s.state === "live").length;
+  const finishedCount = sessions.length - liveCount;
+  const counts: Record<SessionFilter, number> = { live: liveCount, finished: finishedCount, all: sessions.length };
+  const shown = sessions.filter((s) =>
+    filter === "all" ? true : filter === "live" ? s.state === "live" : s.state !== "live",
+  );
+  const emptyNote =
+    filter === "finished"
+      ? "No finished sessions yet."
+      : filter === "live" && finishedCount > 0
+        ? "No live sessions right now — the finished ones are under Finished."
+        : "No agent sessions yet — dispatch a task to start one.";
 
   return (
     <div className="page sessions-page">
       <div className="page-scroll">
         <div className="page-toolbar">
           <h1 className="page-title">Sessions</h1>
-          <span className="muted">{sessions.filter((s) => s.state === "live").length} live</span>
+          <span className="muted">{liveCount} live</span>
           {cleanup ? (
             <span className="muted">
               {cleanup.config.enabled
@@ -223,47 +248,67 @@ export function SessionsPage({ eventVersion }: { eventVersion: number }) {
             <Spinner label="Loading…" />
           </div>
         ) : sessions.length === 0 ? (
-          <div className="pane-note">No agent sessions yet — dispatch a task to start one.</div>
+          <div className="pane-note">{emptyNote}</div>
         ) : (
-          <div className="session-list">
-            {sessions.map((s) => {
-              const status = s.status ?? "";
-              const live = s.state === "live";
-              return (
-                <div key={s.address} className={`session-row ${status === "blocked" ? "needs-you" : ""}`}>
-                  <div className="session-main">
-                    <div className="session-title">
-                      <span className={`badge status-${live ? status || "working" : "done"}`}>
-                        {live ? STATUS_LABEL[status] ?? status ?? "running" : "finished"}
-                      </span>
-                      <strong>{s.task_title ?? s.name ?? s.address}</strong>
-                      <span className="mono muted">{s.address}</span>
-                      {s.agent ? <span className="badge badge-mute">{s.agent}</span> : null}
+          <>
+            <div className="chip-row session-filters">
+              {SESSION_FILTERS.map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  className={`chip ${filter === f.key ? "chip-active" : ""}`}
+                  aria-pressed={filter === f.key}
+                  onClick={() => setFilter(f.key)}
+                >
+                  {f.label}
+                  <span className="chip-count">{counts[f.key]}</span>
+                </button>
+              ))}
+            </div>
+            {shown.length === 0 ? (
+              <div className="pane-note">{emptyNote}</div>
+            ) : (
+              <div className="session-list">
+                {shown.map((s) => {
+                  const status = s.status ?? "";
+                  const live = s.state === "live";
+                  return (
+                    <div key={s.address} className={`session-row ${status === "blocked" ? "needs-you" : ""}`}>
+                      <div className="session-main">
+                        <div className="session-title">
+                          <span className={`badge status-${live ? status || "working" : "done"}`}>
+                            {live ? STATUS_LABEL[status] ?? status ?? "running" : "finished"}
+                          </span>
+                          <strong>{s.task_title ?? s.name ?? s.address}</strong>
+                          <span className="mono muted">{s.address}</span>
+                          {s.agent ? <span className="badge badge-mute">{s.agent}</span> : null}
+                        </div>
+                        <div className="session-sub">
+                          {s.cwd ? <span className="mono muted">{s.cwd}</span> : null}
+                          <span className="muted">turn {s.turn}</span>
+                          {s.exit_code !== null ? <span className="muted">exit {s.exit_code}</span> : null}
+                          <span className="time muted" title={formatTs(s.created_ms)}>
+                            started {timeAgo(s.created_ms)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="session-actions">
+                        <button type="button" className="btn btn-primary" onClick={() => void open(s.address)} disabled={openBusy !== null}>
+                          {openBusy === s.address ? <Spinner /> : null}
+                          {openBusy === s.address ? "Opening…" : "Open conversation"}
+                        </button>
+                      </div>
+                      {attachCmd?.address === s.address ? (
+                        <div className="inline-ok">
+                          Open it yourself: <code className="mono">{attachCmd.cmd}</code>
+                        </div>
+                      ) : null}
                     </div>
-                    <div className="session-sub">
-                      {s.cwd ? <span className="mono muted">{s.cwd}</span> : null}
-                      <span className="muted">turn {s.turn}</span>
-                      {s.exit_code !== null ? <span className="muted">exit {s.exit_code}</span> : null}
-                      <span className="time muted" title={formatTs(s.created_ms)}>
-                        started {timeAgo(s.created_ms)}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="session-actions">
-                    <button type="button" className="btn btn-primary" onClick={() => void open(s.address)} disabled={openBusy !== null}>
-                      {openBusy === s.address ? <Spinner /> : null}
-                      {openBusy === s.address ? "Opening…" : "Open conversation"}
-                    </button>
-                  </div>
-                  {attachCmd?.address === s.address ? (
-                    <div className="inline-ok">
-                      Open it yourself: <code className="mono">{attachCmd.cmd}</code>
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

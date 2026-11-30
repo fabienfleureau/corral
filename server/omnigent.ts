@@ -745,8 +745,13 @@ export class OmnigentBackend implements WorkerBackend {
     return pairs.map((p) => p.session);
   }
 
-  async list(): Promise<WorkerSession[]> {
-    const res = await this.request<Record<string, unknown>>("GET", "/v1/sessions?limit=200");
+  async list(options: { includeFinished?: boolean } = {}): Promise<WorkerSession[]> {
+    // omnigent hides archived sessions unless asked, so a live-only request is
+    // cheap but the history is invisible: the Sessions page asks for both.
+    const path = options.includeFinished
+      ? "/v1/sessions?limit=200&include_archived=true"
+      : "/v1/sessions?limit=200";
+    const res = await this.request<Record<string, unknown>>("GET", path);
     const rows = (res.data ?? res.sessions ?? res) as unknown;
     if (!Array.isArray(rows)) return [];
     const pairs = rows.map((r) => {

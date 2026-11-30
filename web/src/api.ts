@@ -322,7 +322,8 @@ export const api = {
     post<{ pulls: Pull[]; fetched_ms: number }>("/api/pulls/refresh"),
 
   // ---- sessions ----
-  listSessions: (): Promise<SessionInfo[]> => get<SessionInfo[]>("/api/sessions"),
+  listSessions: (opts?: { includeFinished?: boolean }): Promise<SessionInfo[]> =>
+    get<SessionInfo[]>(opts?.includeFinished ? "/api/sessions?state=all" : "/api/sessions"),
   getSessionCleanup: (): Promise<SessionCleanupStatus> => get<SessionCleanupStatus>("/api/sessions/cleanup"),
   runSessionCleanup: (opts?: { dryRun?: boolean }): Promise<SessionCleanupReport> =>
     post<SessionCleanupReport>("/api/sessions/cleanup", opts ?? {}),
