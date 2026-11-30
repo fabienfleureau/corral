@@ -7,7 +7,8 @@ export function createNotificationTracker() {
     if (event.type !== "item.created" && event.type !== "item.updated") return null;
     const { item } = event;
     if (!item) return null;
-    if (item.status !== "open" || item.handling === 1 || (item.kind !== "question" && item.kind !== "pr")) {
+    const snoozed = item.snooze_until_ms !== null && item.snooze_until_ms > Date.now();
+    if (item.status !== "open" || item.handling === 1 || snoozed || (item.kind !== "question" && item.kind !== "pr")) {
       notified.delete(item.id);
       return null;
     }
