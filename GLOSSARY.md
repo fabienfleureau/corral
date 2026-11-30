@@ -32,3 +32,11 @@ A new task whose label nearly matches a task already done in the same repo (`rep
 **Merge**
 One task that absorbs several tasks opened on one topic and carries what they did in its description (`merged_from`), so the work continues from that state instead of starting over. The absorbed tasks are superseded (`merged_into`) and archived.
 _Avoid_: combine, squash (that is a git operation, not this).
+
+**Recap**
+An agent's reconstruction of one inbox item's thread — what it asks, what is established, what is still pending, and the state of its task and PR — that the human reads instead of re-reading the item. It describes the thread and never proposes what to do (design: [ADR 0031](docs/adr/0031-inbox-item-recap-and-handoff.md)).
+_Avoid_: summary (the one-sentence `summary` shown in lists), next step (the human note ADR 0031 removed).
+
+**Handoff**
+Turning one inbox item into a dispatched task: an agent drafts the prompt from the item body and its recap, the human reviews it, and the task keeps the item's recap and final prompt as its record (design: [ADR 0031](docs/adr/0031-inbox-item-recap-and-handoff.md)).
+_Avoid_: dispatch (the act; a handoff is the whole move from item to task).

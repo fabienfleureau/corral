@@ -1,6 +1,6 @@
 # Inbox focus view: one item, with the human's own next step
 
-Status: Proposed
+Status: Superseded by [ADR 0031](0031-inbox-item-recap-and-handoff.md) for the note this record introduced. The focus view it added still stands.
 
 ## Context
 
