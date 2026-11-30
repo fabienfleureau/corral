@@ -143,6 +143,22 @@ function json(res: ServerResponse, status: number, data: unknown): void {
 
 const DEFAULT_BODY_LIMIT = 2 * 1024 * 1024;
 
+/** Longest decision or resume line the focus view stores: one line each, kept
+ *  short enough to read at a glance. */
+export const MAX_NEXT_STEP_CHARS = 500;
+
+/** Read one optional note field: `undefined` when absent, null when blank, or
+ *  an Error naming why it was rejected. */
+function noteField(value: unknown, field: string): string | null | undefined | Error {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "string") return new Error(`${field} must be a string`);
+  const text = value.trim();
+  if (!text) return null;
+  if (text.length > MAX_NEXT_STEP_CHARS) return new Error(`${field} is longer than ${MAX_NEXT_STEP_CHARS} characters`);
+  return text;
+}
+
 function readBody(req: IncomingMessage, limit = DEFAULT_BODY_LIMIT): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -434,9 +450,9 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     if (item.kind === "pr") {
       // The agent is working on the PR again: move it to "In progress" under
       // the handling phase and clear any snooze so it surfaces when done.
-      state.db.updateItem(item.id, { status: "open", resolved_ms: null, handling: 1, snooze_until_ms: null, body: replyBody });
+      state.db.updateItem(item.id, { status: "open", resolved_ms: null, handling: 1, snooze_until_ms: null, body: replyBody, decision: null, next_step: null });
     } else {
-      state.db.updateItem(item.id, { status: "resolved", resolved_ms: Date.now(), snooze_until_ms: null, body: replyBody });
+      state.db.updateItem(item.id, { status: "resolved", resolved_ms: Date.now(), snooze_until_ms: null, body: replyBody, decision: null, next_step: null });
     }
     if (item.task_id) {
       const linked = state.db.getTask(item.task_id);
@@ -472,7 +488,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
   on("POST", "/api/items/:id/resolve", (_req, res, { params }) => {
     const item = state.db.getItem(params.id);
     if (!item) return json(res, 404, { error: "item not found" });
-    state.db.updateItem(params.id, { status: "resolved", resolved_ms: Date.now(), snooze_until_ms: null });
+    state.db.updateItem(params.id, { status: "resolved", resolved_ms: Date.now(), snooze_until_ms: null, decision: null, next_step: null });
     const address = item.source_ref ?? (item.task_id ? state.db.getTask(item.task_id)?.terminal_address ?? null : null);
     if (address) state.capture?.cancelStoppedRetries?.(address);
     state.db.reward("inbox", item.id);
@@ -485,7 +501,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
 
   on("POST", "/api/items/:id/archive", (_req, res, { params }) => {
     const existing = state.db.getItem(params.id);
-    state.db.updateItem(params.id, { status: "archived", snooze_until_ms: null });
+    state.db.updateItem(params.id, { status: "archived", snooze_until_ms: null, decision: null, next_step: null });
     if (existing && existing.status !== "archived") reviewQuestionClosed(state.db, state.hub, existing, "archived");
     const address = existing?.source_ref ?? (existing?.task_id ? state.db.getTask(existing.task_id)?.terminal_address ?? null : null);
     if (address) state.capture?.cancelStoppedRetries?.(address);
@@ -499,6 +515,30 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     state.db.snoozeItem(params.id, until);
     state.db.recordMetric("item.snoozed", params.id, { until_ms: until });
     const updated = state.db.getItem(params.id);
+    state.hub.broadcast("item.updated", updated);
+    json(res, 200, updated);
+  });
+
+  // The human's own note for resuming an item: the decision it needs and one
+  // line saying where to start. Only the human writes it (see ADR 0029).
+  on("POST", "/api/items/:id/next-step", (_req, res, { body, params }) => {
+    const item = state.db.getItem(params.id);
+    if (!item) return json(res, 404, { error: "item not found" });
+    const b = (body ?? {}) as { decision?: unknown; next_step?: unknown };
+    const decision = noteField(b.decision, "decision");
+    if (decision instanceof Error) return json(res, 400, { error: decision.message });
+    const nextStep = noteField(b.next_step, "next_step");
+    if (nextStep instanceof Error) return json(res, 400, { error: nextStep.message });
+    if (decision === undefined && nextStep === undefined) {
+      // A patch naming neither field would silently keep the old note.
+      return json(res, 400, { error: "send decision or next_step" });
+    }
+    state.db.saveNextStep(
+      item.id,
+      decision === undefined ? item.decision ?? null : decision,
+      nextStep === undefined ? item.next_step ?? null : nextStep,
+    );
+    const updated = state.db.getItem(item.id);
     state.hub.broadcast("item.updated", updated);
     json(res, 200, updated);
   });

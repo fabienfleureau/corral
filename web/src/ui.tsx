@@ -96,6 +96,25 @@ export function RefreshIcon() {
   );
 }
 
+/** One item at a time: a target, so the inbox view reads at a glance. */
+export function FocusIcon() {
+  return (
+    <svg
+      className="focus-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="2.5" />
+    </svg>
+  );
+}
+
 export function ExternalLinkIcon() {
   return (
     <svg

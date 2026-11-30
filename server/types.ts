@@ -279,6 +279,11 @@ export interface Item {
   snooze_until_ms: number | null;
   /** How many times the human snoozed this item; 2+ is flagged in the inbox. */
   snooze_count?: number;
+  /** The decision this item needs, in the human's own words (focus view). */
+  decision?: string | null;
+  /** One line saying where to resume next time (focus view). Cleared once
+   *  the item is answered, acknowledged or archived. */
+  next_step?: string | null;
 }
 
 export interface TrackedTerminal {

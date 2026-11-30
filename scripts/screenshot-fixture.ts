@@ -611,6 +611,9 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
       context: "",
       options: null,
       ready: 1,
+      // The focus view resumes this one: a saved decision and first action.
+      decision: "Is the evidence enough to reply to the customer?",
+      next_step: "Check the 30-day failure numbers against the weekly KPI report",
       source_ref: "fixture-session-stopped-2",
       task_id: "sample-stopped-task",
       structured: 0,

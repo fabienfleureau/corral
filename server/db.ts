@@ -70,7 +70,9 @@ CREATE TABLE IF NOT EXISTS items (
   snooze_until_ms INTEGER,
   elicitation TEXT,
   triage TEXT,
-  snooze_count INTEGER NOT NULL DEFAULT 0
+  snooze_count INTEGER NOT NULL DEFAULT 0,
+  decision TEXT,
+  next_step TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
 CREATE INDEX IF NOT EXISTS idx_items_task ON items(task_id);
@@ -299,6 +301,9 @@ export class Db {
       // Snoozes before the column existed are in the metrics log.
       this.raw.exec(`UPDATE items SET snooze_count = (SELECT COUNT(*) FROM metrics_events WHERE name = 'item.snoozed' AND ref = items.id)`);
     }
+    if (!names.has("decision")) this.raw.exec(`ALTER TABLE items ADD COLUMN decision TEXT`);
+    if (!names.has("next_step")) this.raw.exec(`ALTER TABLE items ADD COLUMN next_step TEXT`);
+
     const taskCols = this.raw.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
     const taskNames = new Set(taskCols.map((c) => c.name));
     if (!taskNames.has("pr_url")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN pr_url TEXT`);
@@ -754,11 +759,12 @@ export class Db {
   insertItem(i: Item): void {
     this.stmt(
       `INSERT INTO items (id, kind, status, title, summary, body, context, options, ready, handling, source_ref, task_id, structured,
-        created_ms, updated_ms, resolved_ms, snooze_until_ms, elicitation, triage)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        created_ms, updated_ms, resolved_ms, snooze_until_ms, elicitation, triage, decision, next_step)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       i.id, i.kind, i.status, i.title, i.summary, i.body, i.context, i.options, i.ready, i.handling ?? 0, i.source_ref, i.task_id,
       i.structured, i.created_ms, i.updated_ms, i.resolved_ms, i.snooze_until_ms, i.elicitation ?? null, i.triage ?? null,
+      i.decision ?? null, i.next_step ?? null,
     );
   }
 
@@ -773,6 +779,12 @@ export class Db {
   /** Snooze an item and count it, so repeated snoozes can be flagged. */
   snoozeItem(id: string, untilMs: number): void {
     this.stmt(`UPDATE items SET snooze_until_ms = ?, snooze_count = snooze_count + 1, updated_ms = ? WHERE id = ?`).run(untilMs, Date.now(), id);
+  }
+
+  /** Save the human's decision and resume line for an item (focus view).
+   *  Empty text clears the field; nothing else changes. */
+  saveNextStep(id: string, decision: string | null, nextStep: string | null): void {
+    this.stmt(`UPDATE items SET decision = ?, next_step = ?, updated_ms = ? WHERE id = ?`).run(decision, nextStep, Date.now(), id);
   }
 
   getItem(id: string): Item | null {
