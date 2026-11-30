@@ -60,6 +60,7 @@ import { cleanupFinishedTask } from "./worktree-cleanup.ts";
 import { reviewQuestionClosed, reviewReplied } from "./review-outcome.ts";
 import { findRepeatOf, findRetryOf, RETRY_WINDOW_MS } from "./repeat.ts";
 import { defaultMergeTitle, mergePrompt, mergeSources, mergedIntoMessage, MergeError } from "./task-merge.ts";
+import { forkTask, ForkError, tangentTask } from "./task-fork.ts";
 
 /** The skills prompt carries more evidence than a summary: allow a longer assistant call. */
 export const SKILLS_ANALYSIS_TIMEOUT_MS = 300_000;
@@ -765,6 +766,82 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     const created = state.db.getTask(task.id) ?? task;
     state.hub.broadcast("task.updated", created);
     json(res, 200, { task: created, merged: sources.map((source) => source.id) });
+  });
+
+  // A second attempt at the same work: a new code task in the same repository,
+  // branched from this task's own branch, carrying its description and latest
+  // handoff (server/task-fork.ts). It opens its own PR; the source is untouched.
+  on("POST", "/api/tasks/:id/fork", (_req, res, { body, params }) => {
+    const source = state.db.getTask(params.id);
+    if (!source) return json(res, 404, { error: "task not found" });
+    let task: Task;
+    try {
+      task = forkTask(source, (body ?? {}) as Record<string, unknown>);
+    } catch (err) {
+      if (err instanceof ForkError) return json(res, err.status, { error: err.message });
+      return json(res, 500, { error: String(err) });
+    }
+    state.db.insertTaskWithAttachments(task, []);
+    state.db.reward("task", task.id);
+    state.db.recordMetric("task.created", task.id, { source: "fork", forked_from: source.id });
+    logTaskEvent(state.db, task.id, "created", `Forked from "${oneLine(taskLabel(source), 80)}"`, {
+      source: "fork",
+      kind: "code",
+      repo: task.repo_path,
+      forked_from: source.id,
+      base_branch: task.base_branch,
+    });
+    logTaskEvent(state.db, source.id, "updated", `Forked into "${oneLine(task.title, 80)}"`, { forked_from: task.id });
+    state.hub.broadcast("task.updated", state.db.getTask(source.id));
+    const created = state.db.getTask(task.id) ?? task;
+    state.hub.broadcast("task.updated", created);
+    json(res, 200, { task: created });
+  });
+
+  // A side question asked next to this task: a read-only ops task on the same
+  // folder (or live worktree), answered in the inbox so the coding session's
+  // context stays on the code. Dispatched right away unless `dispatch: false`.
+  on("POST", "/api/tasks/:id/tangent", async (_req, res, { body, params }) => {
+    const source = state.db.getTask(params.id);
+    if (!source) return json(res, 404, { error: "task not found" });
+    const input = (body ?? {}) as Record<string, unknown>;
+    let task: Task;
+    try {
+      task = tangentTask(source, input, isDirectory);
+    } catch (err) {
+      if (err instanceof ForkError) return json(res, err.status, { error: err.message });
+      return json(res, 500, { error: String(err) });
+    }
+    state.db.insertTaskWithAttachments(task, []);
+    state.db.reward("task", task.id);
+    state.db.recordMetric("task.created", task.id, { source: "tangent", tangent_of: source.id });
+    logTaskEvent(state.db, task.id, "created", `Side question on "${oneLine(taskLabel(source), 80)}"`, {
+      source: "tangent",
+      kind: "ops",
+      repo: task.repo_path,
+      tangent_of: source.id,
+    });
+    logTaskEvent(state.db, source.id, "updated", `Tangent opened: "${oneLine(task.title, 80)}"`, { tangent_of: task.id });
+    // The answer has to reach the inbox, so the tangent runs without being asked
+    // to. A failed dispatch keeps the task: the human can start it by hand.
+    let dispatchError: string | null = null;
+    if (input.dispatch !== false) {
+      try {
+        await dispatchTask(state.db, state.cfg, state.backend, task, task.target || "claude", {
+          useWorktree: false,
+          model: task.model ?? null,
+          reasoning: task.reasoning ?? null,
+          agent: task.agent ?? null,
+          jira: state.jira ?? null,
+        });
+      } catch (err) {
+        dispatchError = String(err instanceof Error ? err.message : err);
+      }
+    }
+    state.hub.broadcast("task.updated", state.db.getTask(source.id));
+    const created = state.db.getTask(task.id) ?? task;
+    state.hub.broadcast("task.updated", created);
+    json(res, 200, { task: created, dispatch_error: dispatchError });
   });
 
   on("GET", "/api/tasks/:id/attachments", (_req, res, { params }) => {

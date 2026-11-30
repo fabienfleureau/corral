@@ -99,6 +99,26 @@ export function seedScreenshotData(db: Db): void {
     reminder_note: "Check the review comments after the deploy",
     reminder_count: 1,
   }, false);
+  // A fork and a tangent on the running task: the two workflow actions, with
+  // their relation badges on the rows they produced.
+  db.insertTask({
+    id: "sample-fork", title: "Fork: Add keyboard navigation", kind: "code",
+    prompt: "Take a different implementation of \"Add keyboard navigation\" on its own branch and open one pull request.",
+    repo_path: "/sample/example-project", target: "codex", target_state: "suggested",
+    base_branch: "corral/keyboard-navigation-b4c0cc", branch: null, worktree_path: null, assignee: null,
+    jira_key: null, jira_url: null, jira_parent_key: null, pr_url: null, pr_meta: null,
+    forked_from: "sample-running", status: "open", terminal_address: null, exit_code: null,
+    created_ms: now - 55_000, updated_ms: now - 55_000,
+  });
+  db.insertTask({
+    id: "sample-tangent", title: "Tangent: Add keyboard navigation — does the focus trap already handle Escape?", kind: "ops",
+    prompt: "Does the focus trap already handle Escape?\n\n## Side question on \"Add keyboard navigation\"",
+    repo_path: "/sample/example-project", target: "claude", target_state: "confirmed",
+    base_branch: null, branch: null, worktree_path: null, assignee: null,
+    jira_key: null, jira_url: null, jira_parent_key: null, pr_url: null, pr_meta: null,
+    tangent_of: "sample-running", status: "open", terminal_address: null, exit_code: null,
+    created_ms: now - 50_000, updated_ms: now - 50_000,
+  });
 
   db.insertSessionCleanupRun({
     id: "sample-cleanup-1",

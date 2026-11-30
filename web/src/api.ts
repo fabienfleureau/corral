@@ -206,6 +206,25 @@ export type NewTaskInput = {
   jira_parent_key?: string | null;
 };
 
+/** What a fork may override: everything else comes from the source task. */
+export type ForkTaskInput = {
+  title?: string;
+  /** The human's note: replaces the generated fork prompt when non-empty. */
+  prompt?: string;
+  /** Harness to compare on; the source's when omitted. */
+  target?: string;
+  base_branch?: string | null;
+};
+
+/** A tangent carries the side question; everything else comes from the source. */
+export type TangentInput = {
+  question: string;
+  title?: string;
+  target?: string;
+  /** Start it right away (default) so the answer reaches the inbox. */
+  dispatch?: boolean;
+};
+
 export type JiraConfigInput = {
   baseUrl?: string;
   email?: string;
@@ -271,6 +290,12 @@ export const api = {
   /** Merge several tasks on one topic into a task that carries their work. */
   mergeTasks: (input: { ids: string[]; title?: string; prompt?: string; archive_sources?: boolean }): Promise<{ task: Task; merged: string[] }> =>
     post<{ task: Task; merged: string[] }>("/api/tasks/merge", input),
+  /** Fork a task: a second attempt on its own branch, in a sibling worktree. */
+  forkTask: (id: string, input: ForkTaskInput): Promise<{ task: Task }> =>
+    post<{ task: Task }>(`/api/tasks/${id}/fork`, input),
+  /** Ask a side question next to a task: a read-only ops task on its folder. */
+  askTangent: (id: string, input: TangentInput): Promise<{ task: Task; dispatch_error: string | null }> =>
+    post<{ task: Task; dispatch_error: string | null }>(`/api/tasks/${id}/tangent`, input),
   getPlanRevisions: (taskId: string): Promise<PlanRevisionsResponse> =>
     get<PlanRevisionsResponse>(`/api/tasks/${taskId}/plan-revisions`),
   requestPlanChanges: (

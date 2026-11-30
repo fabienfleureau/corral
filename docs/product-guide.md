@@ -36,6 +36,18 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   then dispatch as usual and land the topic as one PR. Sources keep their
   history and PR links and show **merged into …**; the merged row shows
   **merges N tasks** ([ADR 0030](adr/0030-merge-tasks-into-one.md)).
+- **Forking and tangents** — two actions on any task (row overflow menu, and on
+  the inbox item's task) ([ADR 0034](adr/0034-fork-task-and-tangent-side-thread.md)).
+  **Fork task…** creates a second attempt at the same work: a `code` task in the
+  same repository that branches from the original's branch, carries the original
+  description and its latest handoff, and opens its own PR in a sibling worktree.
+  The form names it, says what this attempt should do differently, and lets you
+  pick another harness to compare; the original keeps its branch, worktree and PR
+  and shows **fork of …**. **Ask a tangent…** answers a side question next to a
+  task: a read-only `ops` task on that task's live worktree (or its folder) that
+  starts right away and reports the answer to the inbox, so the coding session's
+  context stays on the code. The tangent row shows **tangent on …**. Neither
+  action changes the source's prompt or session.
 - **Agent control (MCP)** — an agent can check what waits next, triage the
   inbox, create an open task, and give an instruction on a task by id or title.
   Seven tools are served over the authenticated HTTP API (`corral_next`,
