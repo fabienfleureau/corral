@@ -74,7 +74,10 @@ when a concrete change needs a narrower responsibility.
    reports to `/api/reports`. Questions and permission requests become inbox
    items; a run ending without a report produces a fallback item.
 4. A human answer travels through the backend to the agent. State changes are
-   persisted and broadcast through the SSE hub.
+   persisted and broadcast through the SSE hub. The inbox can show one item at
+   a time (focus mode, [ADR 0029](adr/0029-inbox-focus-view.md)), resuming the
+   decision and next step the human saved on that item; the note is the human's
+   own, and `next-step` is the only route that writes it.
 5. A reported or discovered PR enters the refresh loop. Reviews and conflicts
    are sent to the agent for another turn. Refreshing a task does not mean it
    is ready: `prReady` evaluates its current checks, threads and mergeability.

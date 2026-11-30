@@ -37,6 +37,7 @@ They are required when a change makes or revisits such a decision.
 | [0026](0026-scheduled-orphaned-session-cleanup.md) | Proposed | Scheduled analysis and cleanup of orphaned Corral-owned omnigent sessions |
 | [0027](0027-mcp-inbox-triage-tools.md) | Proposed | MCP exposes inbox triage inspection and soft triage actions |
 | [0028](0028-focused-task-actions.md) | Proposed | Task actions sit in an overflow menu; new tasks start from a task description |
+| [0029](0029-inbox-focus-view.md) | Proposed | Opt-in inbox focus view: one item at a time, resuming the human's saved decision and next step |
 
 Records 0001 and 0002 predate this index and retain their original concise text.
 Their status here reflects the repository's existing product rules.
