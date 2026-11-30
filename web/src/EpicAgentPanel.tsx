@@ -3,6 +3,7 @@ import type { CSSProperties, FormEvent } from "react";
 import type {
   EpicAgentE2e,
   EpicAgentE2eStatus,
+  EpicAgentEscalation,
   EpicAgentRunState,
   EpicAgentSettings,
   EpicAgentStepStatus,
@@ -56,6 +57,12 @@ const E2E_STATUS_BADGE: Record<EpicAgentE2eStatus, string> = {
   failed: "badge badge-err",
   skipped: "badge badge-wait",
   not_applicable: "badge",
+};
+
+const ESCALATION_LABEL: Record<EpicAgentEscalation, string> = {
+  blockers_only: "Blockers only",
+  every_cycle: "Every cycle",
+  off: "Off",
 };
 
 export function EpicAgentPanel({
@@ -330,6 +337,29 @@ export function EpicAgentPanel({
                 <small className="muted kpi-meta">
                   Next cycle {view.nextRunMs <= Date.now() ? "due now" : new Date(view.nextRunMs).toLocaleString()}
                 </small>
+              )}
+            </div>
+
+            <div className="field">
+              <label htmlFor="epic-agent-escalation">Escalate to the inbox</label>
+              <select
+                id="epic-agent-escalation"
+                name="escalation"
+                value={settings.escalation}
+                disabled={busy}
+                aria-describedby="epic-agent-escalation-help"
+                onChange={(event) => change({ escalation: event.target.value as EpicAgentSettings["escalation"] })}
+              >
+                {(Object.keys(ESCALATION_LABEL) as EpicAgentEscalation[]).map((policy) => (
+                  <option key={policy} value={policy}>{ESCALATION_LABEL[policy]}</option>
+                ))}
+              </select>
+              <small id="epic-agent-escalation-help" className="muted kpi-meta">
+                A finished cycle that needs you — clarifications, problems, missing specs or a failed run — raises one inbox item.
+                Your reply becomes the next cycle's one-time instruction and starts it.
+              </small>
+              {view.escalationItemId && (
+                <a className="kpi-meta" href="#/inbox">Waiting in your inbox ↗</a>
               )}
             </div>
 

@@ -25,7 +25,7 @@ const favorites: Favorite[] = [
   { name: "Home", harness: "codex", agent: "", model: "", reasoning: "", context: "personal", review: "" },
 ];
 const deps: EpicAgentDeps = { favorites: () => favorites, repos: () => [work, home] };
-const agentSettings = { favorite: "Careful", repoPath: work.path, intervalHours: 0 as const, context: "" };
+const agentSettings = { favorite: "Careful", repoPath: work.path, intervalHours: 0 as const, context: "", escalation: "blockers_only" as const };
 
 after(() => rmSync(workspace, { recursive: true, force: true }));
 

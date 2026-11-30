@@ -73,6 +73,7 @@ const epicAgents = new EpicAgentRunner(db, backend, {
     const epic = db.getEpic(epicId);
     if (epic) hub.broadcast("epic.updated", epic);
   },
+  onItem: (item, created) => hub.broadcast(created ? "item.created" : "item.updated", item),
 });
 const state: AppState = { kpis, epicAgents, db, cfg, backend, capture, jira, hub, usage, improvement, skills, engineeringSkills, sessionFacts, sessionCleanup };
 const tickKpis = () => void kpis.tick().catch((err) => console.error("corral: KPI poll failed", err));

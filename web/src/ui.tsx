@@ -57,6 +57,13 @@ const iconPaths: Record<Item["kind"], ReactNode> = {
       <path d="M8 17h6" />
     </>
   ),
+  escalation: (
+    <>
+      <path d="M12 3 2.5 20h19L12 3Z" />
+      <path d="M12 9.5v4.5" />
+      <path d="M12 17.2h.01" />
+    </>
+  ),
 };
 
 export function KindIcon({ kind }: { kind: Item["kind"] }) {

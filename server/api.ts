@@ -17,6 +17,7 @@ import type { JiraClient, JiraIssue } from "./jira.ts";
 import { syncJiraStage } from "./jira-status.ts";
 import { syncEpic } from "./epic.ts";
 import { EpicAgentRunner } from "./epic-agent.ts";
+import { epicIdFromEscalationRef } from "../shared/epic-agent.ts";
 import { applyEpicFavoriteToOpenTasks, createEpicAgentTask, createEpicRequestTask, createTaskFromEpicTicket, EpicRequestError, resolveAgentRepoPath, resolveEpicFavorite, resolveEpicLaunchOptions, resolveTaskPatch, saveEpicRequestSettings, type EpicAgentTaskInput, type EpicRequestSettings } from "./epic-request.ts";
 import { orchestrationPrompt } from "./epic-orchestration.ts";
 import { archiveEpicLaunchItems, epicSummary, epicViews, stackEpicTaskOnPrerequisite } from "./epic-graph.ts";
@@ -379,6 +380,19 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     json(res, reply.status ?? 200, reply.body);
   });
 
+  const epicAgents = state.epicAgents ??= new EpicAgentRunner(state.db, state.backend, {
+    favorites: () => state.cfg.favorites ?? [],
+    repos: () => state.db.listRepos(),
+    agents: () => Object.keys(state.cfg.agents ?? {}),
+    corralUrl: () => `http://${state.cfg.host}:${state.cfg.port}`,
+    corralToken: () => state.cfg.token,
+    onUpdate: (epicId) => {
+      const epic = state.db.getEpic(epicId);
+      if (epic) state.hub.broadcast("epic.updated", epic);
+    },
+    onItem: (item, created) => state.hub.broadcast(created ? "item.created" : "item.updated", item),
+  });
+
   // ---- items (inbox) ----
   on("GET", "/api/items", (_req, res, { url }) => {
     const status = url.searchParams.get("status") ?? undefined;
@@ -391,6 +405,21 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     if (!item) return json(res, 404, { error: "item not found" });
     const { text = "", permission, content } = (body ?? {}) as { text?: string; permission?: string; content?: unknown };
     if (typeof text !== "string" || (!text.trim() && !permission && content === undefined)) return json(res, 400, { error: "text or answers required" });
+    if (item.kind === "escalation") {
+      // No terminal: the answer is the epic agent's next one-time instruction.
+      const epicId = epicIdFromEscalationRef(item.source_ref);
+      if (!epicId) return json(res, 409, { error: "this escalation is not linked to an epic" });
+      if (permission || content !== undefined) return json(res, 400, { error: "reply with text to answer an epic escalation" });
+      try { epicAgents.answer(epicId, text); }
+      catch (err) { return json(res, 409, { error: (err as Error).message }); }
+      const replyBody = `${item.body}\n\n**Reply:** ${text.trim()}`;
+      state.db.updateItem(item.id, { status: "resolved", resolved_ms: Date.now(), snooze_until_ms: null, body: replyBody, decision: null, next_step: null });
+      state.db.reward("inbox", item.id);
+      state.db.recordMetric("item.replied", item.id, { epic_id: epicId });
+      const answered = state.db.getItem(item.id);
+      state.hub.broadcast("item.updated", answered);
+      return json(res, 200, { ok: true, epic_id: epicId, item: answered });
+    }
     if ((permission || content !== undefined || item.elicitation) && item.status !== "open") return json(res, 409, { error: "item is not open" });
     const address = item.source_ref ?? (item.task_id ? state.db.getTask(item.task_id)?.terminal_address : null);
     if (!address) return json(res, 409, { error: "no terminal linked to this item" });
@@ -1243,18 +1272,6 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       console.error("corral: jira search failed:", String(err));
       json(res, 502, { error: String(err) });
     }
-  });
-
-  const epicAgents = state.epicAgents ??= new EpicAgentRunner(state.db, state.backend, {
-    favorites: () => state.cfg.favorites ?? [],
-    repos: () => state.db.listRepos(),
-    agents: () => Object.keys(state.cfg.agents ?? {}),
-    corralUrl: () => `http://${state.cfg.host}:${state.cfg.port}`,
-    corralToken: () => state.cfg.token,
-    onUpdate: (epicId) => {
-      const epic = state.db.getEpic(epicId);
-      if (epic) state.hub.broadcast("epic.updated", epic);
-    },
   });
 
   // ---- epics ----

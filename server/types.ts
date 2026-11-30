@@ -249,7 +249,7 @@ export type DailyActivity = TaskEvent & {
   terminal_address: string | null;
 };
 
-export type ItemKind = "question" | "pr" | "digest" | "plan" | "launch" | "amendment";
+export type ItemKind = "question" | "pr" | "digest" | "plan" | "launch" | "amendment" | "escalation";
 export type ItemStatus = "open" | "resolved" | "archived";
 
 export interface Item {

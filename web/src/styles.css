@@ -1139,6 +1139,10 @@ html.is-resizing * {
   color: var(--accent-ink);
 }
 
+.kind-escalation {
+  color: var(--warn-ink);
+}
+
 .kind-plan {
   color: var(--accent-ink);
 }

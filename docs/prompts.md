@@ -308,3 +308,11 @@ any problems, missing specifications/information and clarification requests
 without guessing, run E2E tests whenever possible (recording commands and gaps),
 update the durable workspace memory file, and end with one structured JSON
 report rendered on the Epic page.
+
+The one-time instruction is not only the Epic page form: a reply to the epic's
+inbox escalation (`POST /api/items/:id/reply` on an `escalation` item, per
+[ADR 0032](adr/0032-epic-agent-inbox-escalation.md)) is carried into the next
+cycle as that same one-time instruction, and the item body tells the human so.
+No other prompt text changes: the escalation body (`epicEscalationContent()` in
+`server/epic-agent.ts`) is written for the human, and the reply reaches the agent
+only through this instruction slot.
