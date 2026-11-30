@@ -16,6 +16,8 @@ A dispatched task stays under **In progress** with an `agent stopped` badge when
 
 `CaptureEngine` also treats `done` as a stopped status, handles `lastRunOutcome() === null` instead of dropping it, cancels any pending retry timer if the session resumes (`working`/`blocked`), finishes, or reports, and resets the episode counter when the human replies (`POST /api/items/:id/reply`) or sends a manual instruction. Retries are recorded in `metrics_events` (`task.stopped_retry`) and `task_events` so budgets survive server restarts.
 
+Temporary provider caps (rate limits, rolling/weekly quota) are not retried under this policy: [ADR 0035](0035-quota-aware-pause-and-auto-resume.md) parks them as `paused_quota` and auto-resumes on quota headroom, leaving only the auth/billing/model/context cases fatal here.
+
 ## Alternatives considered
 
 - **Retry only technical errors/crashes, escalate silent assistant messages immediately:** avoids an extra turn when an agent intentionally addressed the human in plain text, but leaves agents that forgot to call `/api/reports` interrupting the human on the first stop.

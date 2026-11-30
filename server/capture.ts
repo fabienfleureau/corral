@@ -22,7 +22,12 @@ import { logTaskEvent, oneLine, promptData } from "./task-events.ts";
 import { PlanConflictError, planMarkdown, readSpec } from "./multi-repo.ts";
 import {
   STOPPED_STATUSES,
+  QUOTA_PAUSE_METRIC,
+  QUOTA_RESUME_METRIC,
+  STOPPED_RETRY_METRIC,
   classifyStoppedRun,
+  quotaPausePrompt,
+  quotaProbeDelayMs,
   resolveStoppedRetryConfig,
   stoppedEscalationContent,
   STOPPED_ESCALATED_METRIC,
@@ -32,6 +37,7 @@ import {
   type StoppedCategory,
   type StoppedRetryConfig,
 } from "./stopped-retry.ts";
+import { quotaAgentForHarness, quotaExhaustion, type AgentQuota, type QuotaExhaustion } from "./usage.ts";
 import type { Item, Task, TaskSpec } from "./types.ts";
 import { reviewReportedDone } from "./review-outcome.ts";
 import { pullUrlForRemotes } from "./repo-match.ts";
@@ -49,6 +55,16 @@ const TAIL_LINES = 40;
 const STOPPED_TEXT_MAX = 6000;
 const DEFAULT_RETRY_STALL_MS = 30_000;
 
+/** Human-scale delay for a task-history line ("in 15m", "in 4h"). */
+function describeDelay(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 1) return `${Math.max(1, Math.round(ms / 1000))}s`;
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours}h`;
+  return `${Math.round(hours / 24)}d`;
+}
+
 export interface CaptureEngineOptions {
   /** Override stopped-run retry policy (takes precedence over cfg.stoppedRetry). */
   stoppedRetry?: Partial<StoppedRetryConfig>;
@@ -56,6 +72,8 @@ export interface CaptureEngineOptions {
   retryStallMs?: number;
   /** PR lookup used by the PR syncs capture starts (injected for tests). */
   prFinder?: SyncOptions["finder"];
+  /** Quota snapshots used to decide when a quota-parked task may resume. */
+  quotaSnapshot?: () => Promise<AgentQuota[]>;
 }
 
 export class CaptureEngine {
@@ -68,6 +86,7 @@ export class CaptureEngine {
   private retryPolicy: StoppedRetryConfig;
   private retryStallMs: number;
   private prFinder: SyncOptions["finder"];
+  private quotaSnapshot: (() => Promise<AgentQuota[]>) | null;
   private retrying = new Set<string>();
   /** Sessions that stopped but whose last run could not be read: retried on the next idle poll. */
   private unreadStops = new Set<string>();
@@ -96,10 +115,17 @@ export class CaptureEngine {
     this.retryPolicy = resolveStoppedRetryConfig(opts.stoppedRetry ?? cfg?.stoppedRetry);
     this.retryStallMs = opts.retryStallMs ?? DEFAULT_RETRY_STALL_MS;
     this.prFinder = opts.prFinder;
+    this.quotaSnapshot = opts.quotaSnapshot ?? null;
   }
 
   private prSyncOptions(): SyncOptions {
     return { backend: this.backend, cfg: this.cfg ?? undefined, jira: this.jira, ...(this.prFinder ? { finder: this.prFinder } : {}) };
+  }
+
+  /** Install the quota feed later: the Usage scanner it reads is built after
+   *  the engine (ADR 0035). */
+  setQuotaSnapshot(provider: (() => Promise<AgentQuota[]>) | null): void {
+    this.quotaSnapshot = provider;
   }
 
   /** Cancel any pending retry timer and clear stop-tracking state for this session. */
@@ -107,6 +133,7 @@ export class CaptureEngine {
     this.cancelPendingRetry(address);
     this.retrySentAt.delete(address);
     this.unreadStops.delete(address);
+    this.db.clearTerminalPause(address);
   }
 
   /** Suppress retries and cancel pending timers while an archive request is in flight. */
@@ -203,6 +230,7 @@ export class CaptureEngine {
     if (blocked) {
       this.cancelPendingRetry(e.address);
       this.retrySentAt.delete(e.address);
+      this.db.clearTerminalPause(e.address);
       await this.ensureQuestionItem(e, taskId);
     } else {
       if (wasBlocked) this.resolveCapturedBlockedQuestion(e.address);
@@ -214,6 +242,7 @@ export class CaptureEngine {
         this.unreadStops.delete(e.address);
         this.cancelPendingRetry(e.address);
         this.retrySentAt.delete(e.address);
+        this.db.clearTerminalPause(e.address);
       }
       const sentAt = this.retrySentAt.get(e.address);
       const stalledAfterRetry = sentAt !== undefined && Date.now() - sentAt >= this.retryStallMs;
@@ -262,6 +291,12 @@ export class CaptureEngine {
       this.db.stmt("SELECT 1 FROM metrics_events WHERE name = ? AND ref = ? LIMIT 1").get("task.initial_retry", e.address),
     );
     const category = classifyStoppedRun(e.status ?? null, outcome, { initialRetryExhausted });
+    // A temporary provider cap is not a failure to escalate: park the task and
+    // probe for headroom instead (ADR 0035).
+    if (category === "quota") {
+      await this.scheduleQuotaPause(e, taskId, outcome);
+      return;
+    }
     const budget = stoppedRetryBudget(this.retryPolicy, category);
     const used = category === "fatal" ? 0 : this.episodeAttempts(e.address, category);
 
@@ -279,6 +314,121 @@ export class CaptureEngine {
     }
 
     await this.escalateStoppedRun(e, taskId, outcome, category, used);
+  }
+
+  /** Park a quota-capped run: no inbox item, a pause marker the inbox can show,
+   *  and one delayed probe. The probe either resumes the task or parks it again
+   *  with the next backoff, so the wait stays bounded by the pause budget. */
+  private async scheduleQuotaPause(e: WorkerEvent, taskId: string, outcome: WorkerRunOutcome | null): Promise<void> {
+    const used = this.episodeAttempts(e.address, "quota");
+    const budget = this.retryPolicy.quotaPauseAttempts;
+    const pausedSince = this.episodeStartedAt(e.address, QUOTA_PAUSE_METRIC) ?? Date.now();
+    const capReached = Date.now() - pausedSince >= this.retryPolicy.quotaPauseMaxSec * 1000;
+    if (used >= budget || capReached) {
+      await this.escalateStoppedRun(e, taskId, outcome, "quota", used);
+      return;
+    }
+    const task = this.db.getTask(taskId);
+    const exhaustion = await this.quotaExhaustion(task?.target ?? task?.agent ?? null);
+    const delayMs = quotaProbeDelayMs(this.retryPolicy, used, {
+      pausedSinceMs: pausedSince,
+      resetsMs: exhaustion?.resets_ms ?? null,
+    });
+    const resumeAt = Date.now() + delayMs;
+    // Record before the timer so a restart resumes the same episode instead of
+    // restarting the budget.
+    this.db.recordMetric(QUOTA_PAUSE_METRIC, e.address, {
+      task_id: taskId,
+      attempt: used + 1,
+      max_attempts: budget,
+      resume_at_ms: resumeAt,
+      delay_ms: delayMs,
+      window: exhaustion?.window ?? null,
+      reason: outcome?.text ? oneLine(outcome.text, 200) : null,
+    });
+    this.db.setTerminalPause(e.address, "quota", resumeAt);
+    this.hub.broadcast("session.updated", { address: e.address, task_id: taskId, status: e.status ?? null, paused_reason: "quota", paused_until_ms: resumeAt });
+    logTaskEvent(
+      this.db,
+      taskId,
+      "status",
+      `Paused on quota (probe ${used + 1}/${budget} in ${describeDelay(delayMs)})`,
+      { paused_reason: "quota", resume_at_ms: resumeAt, window: exhaustion?.window ?? null, reason: outcome?.text ? oneLine(outcome.text, 200) : null },
+    );
+    const timer = setTimeout(() => {
+      this.pendingRetries.delete(e.address);
+      void this.executeQuotaResume(e, taskId, outcome).catch((err) => {
+        console.error("corral: quota resume failed", err);
+      });
+    }, delayMs);
+    timer.unref?.();
+    this.pendingRetries.set(e.address, timer);
+  }
+
+  /** Probe fired: resume the task when headroom is back, park it again otherwise. */
+  private async executeQuotaResume(e: WorkerEvent, taskId: string, outcome: WorkerRunOutcome | null): Promise<void> {
+    if (this.archiving.has(e.address)) return;
+    const currentStatus = this.db.getTerminal(e.address)?.last_status ?? null;
+    if (!this.awaitingNobody(e.address, taskId) || !STOPPED_STATUSES.has(currentStatus ?? "")) return;
+    if (typeof this.backend.get === "function") {
+      let live: WorkerSession | null;
+      try {
+        live = await this.backend.get(e.address, { strict: true });
+      } catch {
+        this.unreadStops.add(e.address);
+        return;
+      }
+      if (!live || live.state === "finished") return;
+      if (live.status && !STOPPED_STATUSES.has(live.status)) return;
+      const statusAfter = this.db.getTerminal(e.address)?.last_status ?? null;
+      if (this.archiving.has(e.address) || !this.awaitingNobody(e.address, taskId) || !STOPPED_STATUSES.has(statusAfter ?? "")) return;
+    }
+    const task = this.db.getTask(taskId);
+    const exhaustion = await this.quotaExhaustion(task?.target ?? task?.agent ?? null);
+    if (exhaustion?.exhausted) {
+      await this.scheduleQuotaPause(e, taskId, outcome);
+      return;
+    }
+    const budget = this.retryPolicy.quotaPauseAttempts;
+    const used = this.episodeAttempts(e.address, "quota");
+    const prompt = quotaPausePrompt(outcome, used, budget);
+    this.db.clearTerminalPause(e.address);
+    this.db.recordMetric(QUOTA_RESUME_METRIC, e.address, {
+      task_id: taskId,
+      attempt: used,
+      max_attempts: budget,
+      window: exhaustion?.window ?? null,
+    });
+    this.retrySentAt.set(e.address, Date.now());
+    this.hub.broadcast("session.updated", { address: e.address, task_id: taskId, status: e.status ?? null, paused_reason: null, paused_until_ms: null });
+    try {
+      await this.backend.send(e.address, prompt);
+    } catch (err) {
+      this.retrySentAt.delete(e.address);
+      await this.escalateStoppedRun(e, taskId, outcome, "quota", used, err instanceof Error ? err.message : String(err));
+      return;
+    }
+    logTaskEvent(
+      this.db,
+      taskId,
+      "prompt",
+      `Auto-resume after quota pause (probe ${used}/${budget})`,
+      promptData(prompt, { source: "quota-resume", attempt: used, max_attempts: budget, session: e.address }),
+    );
+  }
+
+  /** Whether the provider of this task is capped right now. No quota feed, an
+   *  unknown harness or a failed read all read as "no cap": a probe then falls
+   *  back to the backoff window instead of parking forever. */
+  private async quotaExhaustion(agent: string | null): Promise<QuotaExhaustion | null> {
+    if (!this.quotaSnapshot) return null;
+    const quotaAgent = quotaAgentForHarness(agent);
+    if (!quotaAgent) return null;
+    try {
+      return quotaExhaustion(await this.quotaSnapshot(), quotaAgent);
+    } catch {
+      return null;
+    }
   }
 
   private async executeStoppedRetry(
@@ -347,6 +497,7 @@ export class CaptureEngine {
     sendError: string | null = null,
   ): Promise<void> {
     this.retrySentAt.delete(e.address);
+    this.db.clearTerminalPause(e.address);
     if (this.archiving.has(e.address) || !this.awaitingNobody(e.address, taskId)) return;
     const task = this.db.getTask(taskId);
     const content = stoppedEscalationContent({
@@ -395,20 +546,37 @@ export class CaptureEngine {
     return since;
   }
 
-  private episodeAttempts(address: string, category: "error" | "silent"): number {
-    const sinceId = this.lastResetMetricId(address);
-    const rows = this.db
-      .stmt("SELECT data FROM metrics_events WHERE name = 'task.stopped_retry' AND ref = ? AND id > ?")
-      .all(address, sinceId) as { data: string | null }[];
+  private episodeAttempts(address: string, category: "error" | "silent" | "quota"): number {
+    const rows = this.episodeMetricRows(address, category === "quota" ? QUOTA_PAUSE_METRIC : STOPPED_RETRY_METRIC);
+    if (category === "quota") return rows.length;
     let count = 0;
     for (const row of rows) {
-      if (!row.data) continue;
-      try {
-        const parsed = JSON.parse(row.data) as { category?: unknown };
-        if (parsed.category === category) count++;
-      } catch { /* ignore malformed metric data */ }
+      if (row.category === category) count++;
     }
     return count;
+  }
+
+  /** When the first event of this metric name happened since the human's last
+   *  intervention, or null when there is none yet. */
+  private episodeStartedAt(address: string, metric: string): number | null {
+    const rows = this.episodeMetricRows(address, metric);
+    return rows.length > 0 ? rows[0].ts : null;
+  }
+
+  private episodeMetricRows(address: string, metric: string): { ts: number; category: unknown }[] {
+    const sinceId = this.lastResetMetricId(address);
+    const rows = this.db
+      .stmt("SELECT ts, data FROM metrics_events WHERE name = ? AND ref = ? AND id > ? ORDER BY id")
+      .all(metric, address, sinceId) as { ts: number; data: string | null }[];
+    return rows.map((row) => {
+      if (!row.data) return { ts: row.ts, category: undefined };
+      try {
+        const parsed = JSON.parse(row.data) as { category?: unknown };
+        return { ts: row.ts, category: parsed.category };
+      } catch {
+        return { ts: row.ts, category: undefined };
+      }
+    });
   }
 
   /** True when the terminal's latest question item was dismissed or archived without a reply,

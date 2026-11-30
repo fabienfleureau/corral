@@ -692,6 +692,55 @@ export function attachQuotaPredictions(
 /** Antigravity draws on the Google quota; it has no quota of its own. */
 export type QuotaAgent = Exclude<UsageAgent, "antigravity"> | "google";
 
+/** Which quota a harness spends from, so a stopped task only waits on its own
+ *  provider's cap. Unknown harnesses return null (fall back to the backoff). */
+export function quotaAgentForHarness(harness: string | null | undefined): QuotaAgent | null {
+  const name = (harness ?? "").trim().toLowerCase();
+  if (!name) return null;
+  if (name.startsWith("claude")) return "claude";
+  if (name.startsWith("codex")) return "codex";
+  if (name.startsWith("opencode")) return "opencode-go";
+  if (name.startsWith("google") || name.startsWith("antigravity") || name === "agy") return "google";
+  return null;
+}
+
+/** A quota window is treated as capped from this share of its allowance: a
+ *  window reported at 99% will refuse the next turn just as surely as 100%. */
+export const QUOTA_EXHAUSTED_PERCENT = 99;
+
+export interface QuotaExhaustion {
+  /** True when a window of the asked agent is capped right now. */
+  exhausted: boolean;
+  /** The capped window's label, for the pause note. */
+  window: string | null;
+  /** When headroom is expected back (earliest reset among capped windows), or
+   *  null when the provider gave no reset time. */
+  resets_ms: number | null;
+}
+
+/** Read quota snapshots to answer "can a task of this agent run now?". A
+ *  snapshot with no measurement (`as_of_ms === null`) is unknown, never a cap:
+ *  a missing quota feed must not park a task. */
+export function quotaExhaustion(
+  quotas: AgentQuota[],
+  agent: QuotaAgent | null,
+  now = Date.now(),
+  threshold = QUOTA_EXHAUSTED_PERCENT,
+): QuotaExhaustion {
+  const relevant = agent ? quotas.filter((q) => q.agent === agent && q.as_of_ms !== null) : [];
+  let window: string | null = null;
+  let resets: number | null = null;
+  for (const quota of relevant) {
+    for (const w of quota.windows) {
+      if (!Number.isFinite(w.used_percent) || w.used_percent < threshold) continue;
+      if (typeof w.resets_ms === "number" && w.resets_ms <= now) continue; // the window already reset
+      if (window === null) window = w.label;
+      if (typeof w.resets_ms === "number" && (resets === null || w.resets_ms < resets)) resets = w.resets_ms;
+    }
+  }
+  return { exhausted: window !== null, window, resets_ms: resets };
+}
+
 export interface AgentQuota {
   agent: QuotaAgent;
   /** Where the numbers come from + when they were captured. */

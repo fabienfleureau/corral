@@ -12,13 +12,18 @@ import { createHttpServer, type AppState } from "../api.ts";
 import { CaptureEngine, type CaptureEngineOptions } from "../capture.ts";
 import {
   DEFAULT_STOPPED_RETRY,
+  QUOTA_PAUSE_METRIC,
   STOPPED_ESCALATED_METRIC,
   classifyStoppedRun,
   isFatalStopError,
+  isQuotaPauseError,
+  quotaPausePrompt,
+  quotaProbeDelayMs,
   resolveStoppedRetryConfig,
   stoppedRetryDelayMs,
   stoppedRetryPrompt,
 } from "../stopped-retry.ts";
+import { quotaAgentForHarness, quotaExhaustion, type AgentQuota } from "../usage.ts";
 import type { Config } from "../config.ts";
 import type { JiraClient } from "../jira.ts";
 import type { Task } from "../types.ts";
@@ -106,6 +111,19 @@ function setup(
   };
 }
 
+function quota(over: Partial<AgentQuota> = {}): AgentQuota {
+  return {
+    agent: "claude",
+    source: "test",
+    as_of_ms: Date.now(),
+    stale: false,
+    plan: null,
+    windows: [{ label: "Weekly", used_percent: 100, resets_ms: Date.now() + 6 * 3600_000 }],
+    note: null,
+    ...over,
+  };
+}
+
 test("fatal error classification distinguishes non-retryable auth/billing/model errors from transient ones", () => {
   for (const text of [
     "Pi model error: 402: Insufficient balance",
@@ -113,36 +131,116 @@ test("fatal error classification distinguishes non-retryable auth/billing/model 
     "Error 403: Forbidden",
     "invalid_api_key provided",
     "Quota exceeded for this billing account",
+    "You exceeded your current quota, please check your plan and billing details",
+    "insufficient_quota: no credits left",
     "model_not_found: gpt-99",
     "maximum context length exceeded",
   ]) {
     assert.equal(isFatalStopError(text), true, `expected fatal: ${text}`);
     assert.equal(classifyStoppedRun("error", { kind: "error", text }), "fatal", text);
+    assert.equal(isQuotaPauseError(text), false, `a fatal error is never a quota pause: ${text}`);
   }
   for (const text of [
-    "HTTP 429 Too Many Requests",
     "503 Service Unavailable",
     "Request timed out after 30s",
     "ECONNRESET while streaming response",
     "Unexpected crash at line 402",
   ]) {
     assert.equal(isFatalStopError(text), false, `expected transient: ${text}`);
+    assert.equal(isQuotaPauseError(text), false, `expected transient, not a quota pause: ${text}`);
     assert.equal(classifyStoppedRun("error", { kind: "error", text }), "error", text);
   }
+});
+
+test("temporary quota and rate limits classify as a quota pause, not a fatal stop", () => {
+  for (const text of [
+    "HTTP 429 Too Many Requests",
+    "429 rate_limit_error: slow down",
+    "Rate limit reached for requests",
+    "You have hit your weekly limit. Resets in 3 days",
+    "5-hour limit reached — try again at 14:00",
+    "Claude usage limit reached",
+    "Monthly quota exhausted for this account",
+    "Quota exceeded, resets at 09:00 UTC",
+    "Please try again later",
+  ]) {
+    assert.equal(isQuotaPauseError(text), true, `expected quota pause: ${text}`);
+    assert.equal(classifyStoppedRun("error", { kind: "error", text }), "quota", text);
+    assert.equal(isFatalStopError(text), false, `expected non-fatal: ${text}`);
+  }
+  // Status alone carries no message: a bare error is still a transient retry.
+  assert.equal(classifyStoppedRun("error", null), "error");
+});
+
+test("quota exhaustion reads the provider snapshots of the task's own agent only", () => {
+  const now = 1_000_000;
+  const capped = quota({ windows: [{ label: "Weekly", used_percent: 100, resets_ms: now + 3600_000 }] });
+  assert.deepEqual(quotaExhaustion([capped], "claude", now), { exhausted: true, window: "Weekly", resets_ms: now + 3600_000 });
+  // Another agent's cap never parks this task.
+  assert.equal(quotaExhaustion([capped], "codex", now).exhausted, false);
+  assert.equal(quotaExhaustion([capped], null, now).exhausted, false);
+  // Headroom, a stale snapshot, a reset that already happened and a quota feed
+  // with no measurement all read as "can run".
+  assert.equal(quotaExhaustion([quota({ windows: [{ label: "Weekly", used_percent: 40, resets_ms: now + 3600_000 }] })], "claude", now).exhausted, false);
+  assert.equal(quotaExhaustion([quota({ as_of_ms: null })], "claude", now).exhausted, false);
+  assert.equal(quotaExhaustion([quota({ windows: [{ label: "Weekly", used_percent: 100, resets_ms: now - 1 }] })], "claude", now).exhausted, false);
+  // Earliest reset among capped windows wins, so the probe lands on the first recovery.
+  const two = quota({
+    windows: [
+      { label: "Weekly", used_percent: 100, resets_ms: now + 7200_000 },
+      { label: "5-hour", used_percent: 100, resets_ms: now + 600_000 },
+    ],
+  });
+  assert.equal(quotaExhaustion([two], "claude", now).resets_ms, now + 600_000);
+});
+
+test("quotaAgentForHarness maps harnesses to the quota they spend from", () => {
+  assert.equal(quotaAgentForHarness("claude-native"), "claude");
+  assert.equal(quotaAgentForHarness("codex"), "codex");
+  assert.equal(quotaAgentForHarness("opencode-native"), "opencode-go");
+  assert.equal(quotaAgentForHarness("antigravity"), "google");
+  assert.equal(quotaAgentForHarness("google"), "google");
+  assert.equal(quotaAgentForHarness("pi"), null);
+  assert.equal(quotaAgentForHarness(null), null);
 });
 
 test("resolveStoppedRetryConfig applies defaults and clamps invalid values", () => {
   assert.deepEqual(resolveStoppedRetryConfig(undefined), DEFAULT_STOPPED_RETRY);
   assert.deepEqual(resolveStoppedRetryConfig({ maxAttempts: -3, delaysSec: [], silentStopAttempts: 99 }), {
+    ...DEFAULT_STOPPED_RETRY,
     maxAttempts: 0,
     delaysSec: [15, 60],
     silentStopAttempts: 5,
   });
-  assert.equal(stoppedRetryDelayMs({ maxAttempts: 3, delaysSec: [15, 60], silentStopAttempts: 1 }, "error", 0), 15_000);
-  assert.equal(stoppedRetryDelayMs({ maxAttempts: 3, delaysSec: [15, 60], silentStopAttempts: 1 }, "error", 2), 60_000);
-  assert.equal(stoppedRetryDelayMs({ maxAttempts: 3, delaysSec: [15, 60], silentStopAttempts: 1 }, "silent", 0), 15_000);
+  assert.deepEqual(
+    resolveStoppedRetryConfig({ quotaPauseAttempts: 99, quotaPauseDelaysSec: [-1, 999_999], quotaPauseMaxSec: 99_999_999 }),
+    { ...DEFAULT_STOPPED_RETRY, quotaPauseAttempts: 12, quotaPauseDelaysSec: [86_400], quotaPauseMaxSec: 7 * 86_400 },
+  );
+  const policy = resolveStoppedRetryConfig(undefined);
+  assert.equal(stoppedRetryDelayMs(policy, "error", 0), 15_000);
+  assert.equal(stoppedRetryDelayMs(policy, "error", 2), 60_000);
+  assert.equal(stoppedRetryDelayMs(policy, "silent", 0), 15_000);
+  assert.equal(stoppedRetryDelayMs(policy, "quota", 0), 900_000);
+  assert.equal(stoppedRetryDelayMs(policy, "quota", 3), 21_600_000);
   assert.match(stoppedRetryPrompt("error", { kind: "error", text: "503" }, 1, 2), /automatic retry 1\/2/);
   assert.match(stoppedRetryPrompt("silent", { kind: "message", text: "hi" }, 1, 1), /automatic nudge 1\/1/);
+  assert.match(quotaPausePrompt({ kind: "error", text: "429 rate limit" }, 1, 4), /automatic quota resume 1\/4/);
+});
+
+test("quotaProbeDelayMs honours a reset time, the backoff window and the pause cap", () => {
+  const policy = resolveStoppedRetryConfig({ quotaPauseDelaysSec: [900, 3600], quotaPauseMaxSec: 7200 });
+  const now = 1_000_000;
+  // No quota feed: the backoff window applies.
+  assert.equal(quotaProbeDelayMs(policy, 0, { now }), 900_000);
+  assert.equal(quotaProbeDelayMs(policy, 1, { now }), 3600_000);
+  // A known reset inside the cap is believed (plus one minute of slack).
+  assert.equal(quotaProbeDelayMs(policy, 0, { now, resetsMs: now + 1800_000 }), 1860_000);
+  // A reset past the cap, or a reset sooner than the backoff, does not shorten or extend it past the cap.
+  assert.equal(quotaProbeDelayMs(policy, 0, { now, resetsMs: now + 86_400_000 }), 7200_000);
+  assert.equal(quotaProbeDelayMs(policy, 1, { now, resetsMs: now + 60_000 }), 3600_000);
+  // The cap is measured from the start of the pause, not from this probe.
+  assert.equal(quotaProbeDelayMs(policy, 1, { now, pausedSinceMs: now - 3600_000 }), 3600_000);
+  assert.equal(quotaProbeDelayMs(policy, 1, { now, pausedSinceMs: now - 7199_000 }), 1000);
 });
 
 test("fatal errors skip retries and escalate to inbox immediately", async () => {
@@ -156,6 +254,176 @@ test("fatal errors skip retries and escalate to inbox immediately", async () => 
     assert.match(item.body, /The run failed\./);
     assert.doesNotMatch(item.body, /automatic retry/);
   } finally { env.close(); }
+});
+
+test("a temporary quota cap parks the task instead of escalating to the inbox", async () => {
+  const env = setup({ kind: "error", text: "HTTP 429 Too Many Requests" }, {
+    engine: {
+      stoppedRetry: { quotaPauseAttempts: 2, quotaPauseDelaysSec: [0.05] },
+      quotaSnapshot: async () => [quota({ windows: [{ label: "Weekly", used_percent: 100, resets_ms: null }] })],
+    },
+  });
+  try {
+    await env.emit("error");
+    assert.equal(env.db.openQuestionItemForTerminal("s1"), null, "no inbox escalation for a quota cap");
+    assert.equal(env.sent.length, 0, "nothing is sent before the first probe");
+    const terminal = env.db.getTerminal("s1");
+    assert.equal(terminal?.paused_reason, "quota");
+    assert.ok((terminal?.paused_until_ms ?? 0) > Date.now(), "the pause says when it is probed next");
+
+    const pauses = env.db.raw.prepare("SELECT data FROM metrics_events WHERE name = ?").all(QUOTA_PAUSE_METRIC) as { data: string }[];
+    assert.equal(pauses.length, 1);
+    const recorded = JSON.parse(pauses[0].data) as { attempt: number; max_attempts: number; window: string };
+    assert.equal(recorded.attempt, 1);
+    assert.equal(recorded.max_attempts, 2);
+    assert.equal(recorded.window, "Weekly");
+    const events = env.db.listTaskEvents("task-1");
+    assert.ok(events.some((ev) => ev.kind === "status" && /Paused on quota \(probe 1\/2/.test(ev.message)));
+  } finally { env.close(); }
+});
+
+test("a quota-parked task resumes automatically once the provider reports headroom", async () => {
+  let windows = [{ label: "Weekly", used_percent: 100, resets_ms: null as number | null }];
+  const env = setup({ kind: "error", text: "429 rate_limit_error: slow down" }, {
+    engine: {
+      stoppedRetry: { quotaPauseAttempts: 2, quotaPauseDelaysSec: [0.005] },
+      quotaSnapshot: async () => [quota({ windows })],
+    },
+  });
+  try {
+    await env.emit("error");
+    assert.equal(env.sent.length, 0);
+    windows = [{ label: "Weekly", used_percent: 12, resets_ms: null }];
+    await wait(40);
+    assert.equal(env.sent.length, 1, "the probe resumed the task");
+    assert.match(env.sent[0], /automatic quota resume 1\/2/);
+    assert.equal(env.db.getTerminal("s1")?.paused_reason, null, "the pause marker is cleared");
+    assert.equal(env.db.openQuestionItemForTerminal("s1"), null, "a resume is not an escalation");
+    const resumes = env.db.raw.prepare("SELECT 1 FROM metrics_events WHERE name = 'task.quota_resume'").all();
+    assert.equal(resumes.length, 1);
+  } finally { env.close(); }
+});
+
+test("a provider still capped on the next probe keeps the task parked, then escalates when the pause budget is spent", async () => {
+  const env = setup({ kind: "error", text: "You have hit your weekly limit. Resets in 3 days" }, {
+    engine: {
+      stoppedRetry: { quotaPauseAttempts: 2, quotaPauseDelaysSec: [0.05] },
+      quotaSnapshot: async () => [quota({ windows: [{ label: "Weekly", used_percent: 100, resets_ms: null }] })],
+    },
+  });
+  try {
+    await env.emit("error");
+    assert.equal(env.db.openQuestionItemForTerminal("s1"), null);
+    await wait(30);
+    assert.equal(env.sent.length, 0, "a still-capped provider sends nothing");
+    await wait(60);
+    assert.equal(env.db.openQuestionItemForTerminal("s1"), null, "the second probe parks again");
+    await wait(70);
+    const item = env.db.openQuestionItemForTerminal("s1");
+    assert.ok(item, "the spent pause budget hands control back to the human");
+    assert.match(item.title, /paused on quota/);
+    assert.match(item.body, /after 2 quota probes/);
+    assert.match(item.body, /weekly limit/);
+    assert.equal(env.db.getTerminal("s1")?.paused_reason, null);
+    assert.equal(env.sent.length, 0);
+    const pauses = env.db.raw.prepare("SELECT 1 FROM metrics_events WHERE name = ?").all(QUOTA_PAUSE_METRIC);
+    assert.equal(pauses.length, 2, "the pause never exceeds its probe budget");
+  } finally { env.close(); }
+});
+
+test("a known quota reset schedules the probe past it, capped by the pause window", async () => {
+  const resets = Date.now() + 6 * 3600_000;
+  const env = setup({ kind: "error", text: "Quota exceeded, resets at 09:00 UTC" }, {
+    engine: {
+      stoppedRetry: { quotaPauseAttempts: 2, quotaPauseDelaysSec: [0.005] },
+      quotaSnapshot: async () => [quota({ windows: [{ label: "Weekly", used_percent: 100, resets_ms: resets }] })],
+    },
+  });
+  try {
+    await env.emit("error");
+    const row = env.db.raw.prepare("SELECT data FROM metrics_events WHERE name = ?").get(QUOTA_PAUSE_METRIC) as { data: string };
+    const recorded = JSON.parse(row.data) as { delay_ms: number; resume_at_ms: number };
+    assert.ok(recorded.delay_ms >= resets - Date.now(), "the wait reaches the reported reset");
+    assert.ok(recorded.delay_ms <= 6 * 3600_000 + 120_000, "plus a minute of slack, not a whole window more");
+  } finally { env.close(); }
+});
+
+test("a pause past its hard cap escalates instead of parking again", async () => {
+  const env = setup({ kind: "error", text: "HTTP 429 Too Many Requests" }, {
+    engine: {
+      stoppedRetry: { quotaPauseAttempts: 5, quotaPauseDelaysSec: [0.005], quotaPauseMaxSec: 0 },
+      quotaSnapshot: async () => [quota({ windows: [{ label: "Weekly", used_percent: 100, resets_ms: null }] })],
+    },
+  });
+  try {
+    await env.emit("error");
+    const item = env.db.openQuestionItemForTerminal("s1");
+    assert.ok(item, "a spent pause window escalates");
+    assert.match(item.title, /paused on quota/);
+    assert.equal(env.db.getTerminal("s1")?.paused_reason, null);
+  } finally { env.close(); }
+});
+
+test("a quota resume that cannot be delivered escalates to the inbox", async () => {
+  const env = setup({ kind: "error", text: "HTTP 429 Too Many Requests" }, {
+    sendError: new Error("session gone"),
+    engine: {
+      stoppedRetry: { quotaPauseAttempts: 2, quotaPauseDelaysSec: [0.005] },
+      quotaSnapshot: async () => [quota({ windows: [{ label: "Weekly", used_percent: 5, resets_ms: null }] })],
+    },
+  });
+  try {
+    await env.emit("error");
+    await wait(40);
+    const item = env.db.openQuestionItemForTerminal("s1");
+    assert.ok(item, "escalated when the resume could not be sent");
+    assert.match(item.body, /could not be delivered: session gone/);
+  } finally { env.close(); }
+});
+
+test("a quota pause survives a restart without restarting its probe budget", async () => {
+  const policy = { quotaPauseAttempts: 3, quotaPauseDelaysSec: [0.05] };
+  const capped = async () => [quota({ windows: [{ label: "Weekly", used_percent: 100, resets_ms: null }] })];
+  const env = setup({ kind: "error", text: "HTTP 429 Too Many Requests" }, {
+    engine: { stoppedRetry: policy, quotaSnapshot: capped },
+  });
+  try {
+    await env.emit("error"); // pause 1
+    await wait(70); // probe 1 -> pause 2
+    env.capture.dispose();
+    assert.equal(env.db.getTerminal("s1")?.paused_reason, "quota");
+
+    const restarted = new CaptureEngine(env.db, env.backend, { broadcast() {} }, null, null, {
+      stoppedRetry: policy,
+      quotaSnapshot: capped,
+    });
+    try {
+      await restarted.handleEvent({ type: "status", address: "s1", task_id: "task-1", status: "working" });
+      await restarted.handleEvent({ type: "status", address: "s1", task_id: "task-1", status: "error" });
+      assert.equal(env.db.openQuestionItemForTerminal("s1"), null, "the restarted engine keeps probing");
+      const pauses = env.db.raw.prepare("SELECT 1 FROM metrics_events WHERE name = ?").all(QUOTA_PAUSE_METRIC);
+      assert.equal(pauses.length, 3, "the probe budget is persisted, not reset");
+      await wait(70); // probe 3 -> budget spent
+      assert.ok(env.db.openQuestionItemForTerminal("s1"), "escalates once the persisted budget is spent");
+    } finally { restarted.dispose(); }
+  } finally { env.close(); }
+});
+
+test("the terminal pause marker persists across status polls and clears on resume", () => {
+  const db = new Db(":memory:");
+  try {
+    db.insertTask(makeTask());
+    db.upsertTerminal({ address: "s1", task_id: "task-1", name: null, agent: "claude", last_status: "error", last_turn: 0, updated_ms: Date.now() });
+    db.setTerminalPause("s1", "quota", 1234);
+    assert.equal(db.getTerminal("s1")?.paused_reason, "quota");
+    assert.equal(db.getTerminal("s1")?.paused_until_ms, 1234);
+    // A status poll rewrites the row: the park must survive it.
+    db.upsertTerminal({ address: "s1", task_id: "task-1", name: null, agent: "claude", last_status: "idle", last_turn: 1, updated_ms: Date.now() });
+    assert.equal(db.getTerminal("s1")?.paused_reason, "quota");
+    db.clearTerminalPause("s1");
+    assert.equal(db.getTerminal("s1")?.paused_reason, null);
+    assert.equal(db.getTerminal("s1")?.paused_until_ms, null);
+  } finally { db.close(); }
 });
 
 test("every escalation records the stopped-run marker, a reopened item included", async () => {

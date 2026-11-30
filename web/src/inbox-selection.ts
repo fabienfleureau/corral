@@ -106,22 +106,37 @@ export function inProgressInboxTasks(
   );
 }
 
-export type AgentRunStatus = "running" | "stopped" | "unknown";
+export type AgentRunStatus = "running" | "paused" | "stopped" | "unknown";
 
 const STOPPED_STATUSES = new Set(["idle", "done", "error"]);
 
+/** How long past its probe time a pause marker still reads as paused: the
+ *  server clears it on resume, this only covers a restart that never polled. */
+const PAUSE_MARKER_GRACE_MS = 10 * 60_000;
+
 /** State of the Omnigent session behind a task, independent of Corral's task status.
  *  A live session answers first; tracked terminals keep the last status when the
- *  worker is unreachable or the session is no longer listed. */
-export function agentRunStatus(task: Task, sessions: SessionInfo[], terminals: TrackedTerminal[]): AgentRunStatus {
+ *  worker is unreachable or the session is no longer listed. A parked session
+ *  (`paused_reason`, ADR 0035) reads as paused, not stopped: the task is waiting
+ *  on quota, not on the human. */
+export function agentRunStatus(
+  task: Task,
+  sessions: SessionInfo[],
+  terminals: TrackedTerminal[],
+  now = Date.now(),
+): AgentRunStatus {
   const address = task.terminal_address;
   const session = sessions.find((s) => address ? s.address === address : s.task_id === task.id);
   if (session) {
     if (session.state === "finished") return "stopped";
     if (!session.status) return session.state === "live" ? "running" : "unknown";
-    return STOPPED_STATUSES.has(session.status) ? "stopped" : "running";
+    if (!STOPPED_STATUSES.has(session.status)) return "running";
   }
   const terminal = terminals.find((t) => address ? t.address === address : t.task_id === task.id);
+  const paused = terminal?.paused_reason
+    && (terminal.paused_until_ms == null || terminal.paused_until_ms + PAUSE_MARKER_GRACE_MS > now);
+  if (paused) return "paused";
+  if (session) return "stopped";
   if (!terminal?.last_status) return "unknown";
   return STOPPED_STATUSES.has(terminal.last_status) ? "stopped" : "running";
 }

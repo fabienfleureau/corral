@@ -107,7 +107,11 @@ function defaultConfig(): Config {
       },
     },
     usage: { prices: {} },
-    stoppedRetry: { ...DEFAULT_STOPPED_RETRY, delaysSec: [...DEFAULT_STOPPED_RETRY.delaysSec] },
+    stoppedRetry: {
+      ...DEFAULT_STOPPED_RETRY,
+      delaysSec: [...DEFAULT_STOPPED_RETRY.delaysSec],
+      quotaPauseDelaysSec: [...DEFAULT_STOPPED_RETRY.quotaPauseDelaysSec],
+    },
     sessionCleanup: { ...DEFAULT_SESSION_CLEANUP },
     models: {},
     reviewers: [

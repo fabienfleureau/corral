@@ -11,7 +11,8 @@ import { primePullCache, refreshPulls } from "./pulls.ts";
 import { createHttpServer, SKILLS_ANALYSIS_TIMEOUT_MS, type AppState } from "./api.ts";
 import { SessionFacts } from "./session-facts.ts";
 import type { ServerResponse } from "node:http";
-import { DEFAULT_PRICES, UsageScanner, defaultSources } from "./usage.ts";
+import { DEFAULT_PRICES, UsageScanner, claudeQuota, codexQuota, defaultSources, GoQuotaCache } from "./usage.ts";
+import { GoogleQuotaCache } from "./google-quota.ts";
 import { KpiMonitor } from "./kpi.ts";
 import { EpicAgentRunner } from "./epic-agent.ts";
 import { AnalysisAgent } from "./analysis-agent.ts";
@@ -44,6 +45,15 @@ const hub = {
 
 const capture = new CaptureEngine(db, backend, hub, cfg, jira);
 const usage = new UsageScanner(defaultSources());
+const goQuota = new GoQuotaCache();
+const googleQuota = new GoogleQuotaCache();
+// A quota-parked task (ADR 0035) probes the same snapshots the Usage page
+// shows, so it resumes when the provider's own numbers say headroom is back.
+capture.setQuotaSnapshot(async () => {
+  const now = Date.now();
+  const [go, google] = await Promise.all([goQuota.get(), googleQuota.get()]);
+  return [claudeQuota(usage.sources.claudeQuotaDir, now), codexQuota(usage.codexRateLimits(), now), go, google];
+});
 const analysisAgent = new AnalysisAgent(db, hub, cfg, backend);
 const improvement = new ImprovementAnalysis(db, hub, (prompt) => llmComplete(cfg, prompt), {
   agent: analysisAgent,
@@ -75,7 +85,7 @@ const epicAgents = new EpicAgentRunner(db, backend, {
   },
   onItem: (item, created) => hub.broadcast(created ? "item.created" : "item.updated", item),
 });
-const state: AppState = { kpis, epicAgents, db, cfg, backend, capture, jira, hub, usage, improvement, skills, engineeringSkills, sessionFacts, sessionCleanup };
+const state: AppState = { kpis, epicAgents, db, cfg, backend, capture, jira, hub, usage, goQuota, googleQuota, improvement, skills, engineeringSkills, sessionFacts, sessionCleanup };
 const tickKpis = () => void kpis.tick().catch((err) => console.error("corral: KPI poll failed", err));
 setTimeout(tickKpis, 5_000);
 setInterval(tickKpis, 30_000);

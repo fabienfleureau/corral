@@ -240,6 +240,12 @@ test("legacy database migration creates all new indexes including on migrated co
         assert.ok(indexes.has(expected), `missing index ${expected} after legacy migration`);
       }
       assert.deepEqual(db.listEpicTasks("e1"), []);
+      // Quota pause (ADR 0035) is added to a terminals table that predates it.
+      const terminalCols = new Set(
+        (db.raw.prepare("PRAGMA table_info(terminals)").all() as { name: string }[]).map((c) => c.name),
+      );
+      assert.ok(terminalCols.has("paused_reason"), "legacy terminals gained paused_reason");
+      assert.ok(terminalCols.has("paused_until_ms"), "legacy terminals gained paused_until_ms");
     } finally {
       db.close();
     }

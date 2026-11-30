@@ -23,6 +23,7 @@ test("screenshot fixture includes representative synthetic task settings", () =>
     assert.ok(tasks.some(t => t.id === "sample-merged" && (t.merged_from ?? "").includes("sample-merge-a")), "the merged task lists what it absorbed");
     assert.ok(tasks.some(t => t.forked_from === "sample-running"), "a fork links back to the task it forked");
     assert.ok(tasks.some(t => t.tangent_of === "sample-running"), "a tangent links back to its task");
+    assert.equal(db.getTerminal("fixture-session-quota")?.paused_reason, "quota", "a dispatched task is parked on quota for the In progress badge");
     assert.ok(db.listItems({ status: "open" }).some(i => i.task_id === "sample-running"), "an open item from that task");
     const stopped = db.listItems({ status: "open" }).find(i => i.id === "sample-stopped-question");
     assert.ok(stopped && stopped.structured === 0 && stopped.body.includes("**Evidence checks out**"), "an auto-captured item carries Markdown for the inbox screenshots");

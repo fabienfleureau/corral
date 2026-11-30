@@ -3005,6 +3005,11 @@ select:focus {
   color: var(--warn-ink);
 }
 
+.badge-agent-paused {
+  background: color-mix(in srgb, var(--sig-blue) 20%, transparent);
+  color: var(--sig-blue);
+}
+
 .badge-agent-unknown {
   background: var(--chip-bg);
   color: var(--muted);

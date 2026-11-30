@@ -116,6 +116,10 @@ export type TrackedTerminal = {
   last_status: string | null;
   last_turn: number;
   updated_ms: number;
+  /** Why the session is parked instead of running (`quota` today). */
+  paused_reason?: string | null;
+  /** When Corral probes the park again and may auto-resume the task. */
+  paused_until_ms?: number | null;
 };
 
 /** One entry of a task's history (see server/task-events.ts). */

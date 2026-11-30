@@ -160,14 +160,20 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   retried automatically with backoff (default: 2 retries at 15s / 60s for errors
   and crashes, 1 nudge at 15s for silent stops, 0 retries for fatal auth/billing
   errors), then surfaced as a question item carrying that last message instead
-  of sitting "in progress" forever ([ADR 0016](adr/0016-stopped-agent-retry-policy.md)). Both
+  of sitting "in progress" forever ([ADR 0016](adr/0016-stopped-agent-retry-policy.md)).
+  A temporary provider cap (`429`, rate limit, rolling/weekly quota) is not an
+  error to escalate: the task is parked as **paused on quota**, probed against
+  the provider's own quota snapshots (15m, 1h, 4h, 6h by default) and resumed
+  automatically as soon as headroom is back, or escalated to the inbox once the
+  pause budget (4 probes, at most 24h) is spent
+  ([ADR 0035](adr/0035-quota-aware-pause-and-auto-resume.md)). Both
   reported and captured item text render as Markdown; only the raw context
   drawer stays verbatim.
   The **In progress** tab lists only dispatched tasks whose Omnigent session is
   not stopped, marking each with its run state: **agent running** (working or
-  waiting on you) or **agent status unknown** when no session state is
-  available. Tasks whose session went idle, finished, or failed leave **In
-  progress**.
+  waiting on you), **paused on quota**, or **agent status unknown** when no
+  session state is available. Tasks whose session went idle, finished, or failed
+  leave **In progress**.
 - **Focus view** — **Focus** in the inbox toolbar shows one item at a time
   instead of the queue: the oldest request still waiting unless an item carries
   a note saved before the editor was removed. **Skip** passes on the item in
@@ -313,7 +319,7 @@ the common keys; the file wins on restart.
 | `reviewers` | `cubic`, `ocr`, `ocr-claude`, `ocr-codex` | named pre-PR reviews: `{name, command}` (`{base_branch}` is substituted) or `{name, delegate: "claude" \| "codex"}`. The defaults only apply while `reviewers` is absent from your file: once saved from Settings the list is yours, so add `{"name": "ocr-codex", "delegate": "codex"}` by hand. Needs the `ocr` CLI (open-code-review ≥ 1.9, for `--format json`) on the host |
 | `models` | `{}` | overrides merged over the shipped model facts catalog |
 | `usage.prices` | `{}` | price overrides (USD/MTok) by model id or `prefix*` |
-| `stoppedRetry` | `{maxAttempts: 2, delaysSec: [15, 60], silentStopAttempts: 1}` | automatic retries/nudges when a dispatched task's session stops without reporting before escalating to the inbox |
+| `stoppedRetry` | `{maxAttempts: 2, delaysSec: [15, 60], silentStopAttempts: 1, quotaPauseAttempts: 4, quotaPauseDelaysSec: [900, 3600, 14400, 21600], quotaPauseMaxSec: 86400}` | automatic retries/nudges when a dispatched task's session stops without reporting before escalating to the inbox; quota/rate limits are parked and probed on `quotaPauseDelaysSec` instead, escalated after `quotaPauseAttempts` probes or `quotaPauseMaxSec` |
 | `workspaceRoots` | `~/workspace` | directories scanned for git repos |
 | `worktreesDir` | `~/.herdr/worktrees` | legacy; omnigent now creates worktrees |
 
