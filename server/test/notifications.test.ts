@@ -18,6 +18,22 @@ test("notifies again when a question is reopened, but not for repeated updates",
   assert.equal(track({ type: "item.updated", item: question }), question);
 });
 
+test("does not notify when an item is snoozed", () => {
+  const track = createNotificationTracker();
+  const snoozed = item({ snooze_until_ms: Date.now() + 3_600_000 });
+  // The browser may not have seen the item before it was snoozed.
+  assert.equal(track({ type: "item.updated", item: snoozed }), null);
+  assert.equal(track({ type: "item.created", item: snoozed }), null);
+});
+
+test("does not notify when a snoozed PR becomes ready", () => {
+  const track = createNotificationTracker();
+  const unready = item({ kind: "pr", ready: 0 });
+  const readyButSnoozed = item({ kind: "pr", snooze_until_ms: Date.now() + 3_600_000 });
+  assert.equal(track({ type: "item.created", item: unready }), unready);
+  assert.equal(track({ type: "item.updated", item: readyButSnoozed }), null);
+});
+
 test("notifies when a PR becomes ready again", () => {
   const track = createNotificationTracker();
   const ready = item({ kind: "pr" });
