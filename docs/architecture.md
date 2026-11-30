@@ -151,6 +151,9 @@ These constraints define the current personal deployment scope.
 
 ## Evidence and future changes
 
+The [Liza study](superpowers/specs/2026-11-30-liza-corral-study.md) examines
+repeated CI failures, PR handoffs, and review practices for Corral.
+
 [`server/test/core.test.ts`](../server/test/core.test.ts) exercises dispatch,
 readiness and capture using temporary databases and a fake backend.
 Dedicated suites cover epic launch, Jira block ownership, PR refresh, and
