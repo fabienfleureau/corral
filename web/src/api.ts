@@ -12,6 +12,9 @@ import type { AgentQuota, ApprovePlanResponse, Config, DailyActivity, Epic, Epic
 /** Schedule and run state of a server-side analysis (improvement, skills). */
 export type AnalysisStatus = { intervalDays: number; lastSuccessMs: number | null; lastAttemptMs: number | null; error: string | null; running: boolean };
 
+/** An inbox reply: `sent_to` is the agent terminal, or absent when an epic escalation answered the epic agent. */
+export type ReplyResult = { ok: boolean; sent_to?: string; epic_id?: string; item?: Item };
+
 export class ApiError extends Error {
   readonly status: number;
   readonly data?: Record<string, unknown>;
@@ -214,12 +217,12 @@ export const api = {
   // ---- inbox ----
   listItems: (params: { status?: Item["status"]; kind?: Item["kind"] } = {}): Promise<Item[]> =>
     get<Item[]>(`/api/items${query({ status: params.status, kind: params.kind })}`),
-  replyItem: (id: string, text: string): Promise<{ ok: boolean; sent_to: string; item?: Item }> =>
-    post<{ ok: boolean; sent_to: string; item?: Item }>(`/api/items/${id}/reply`, { text }),
-  replyPermission: (id: string, permission: string): Promise<{ ok: boolean; sent_to: string; item?: Item }> =>
-    post<{ ok: boolean; sent_to: string; item?: Item }>(`/api/items/${id}/reply`, { permission }),
-  replyAnswers: (id: string, content: Record<string, string | string[]>): Promise<{ ok: boolean; sent_to: string; item?: Item }> =>
-    post<{ ok: boolean; sent_to: string; item?: Item }>(`/api/items/${id}/reply`, { content }),
+  replyItem: (id: string, text: string): Promise<ReplyResult> =>
+    post<ReplyResult>(`/api/items/${id}/reply`, { text }),
+  replyPermission: (id: string, permission: string): Promise<ReplyResult> =>
+    post<ReplyResult>(`/api/items/${id}/reply`, { permission }),
+  replyAnswers: (id: string, content: Record<string, string | string[]>): Promise<ReplyResult> =>
+    post<ReplyResult>(`/api/items/${id}/reply`, { content }),
   summarizeItem: (id: string): Promise<Item> => post<Item>(`/api/items/${id}/summarize`),
   resolveItem: (id: string): Promise<Item> => post<Item>(`/api/items/${id}/resolve`),
   archiveItem: (id: string): Promise<Item> => post<Item>(`/api/items/${id}/archive`),

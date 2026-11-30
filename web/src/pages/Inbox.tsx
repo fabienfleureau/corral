@@ -440,7 +440,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
     setReplyOk(null);
     try {
       const res = answers ? await api.replyAnswers(selected.id, answers) : permission ? await api.replyPermission(selected.id, permission) : await api.replyItem(selected.id, text);
-      setReplyOk(`Sent to ${res.sent_to}`);
+      setReplyOk(res.sent_to ? `Sent to ${res.sent_to}` : "Sent to the epic agent");
       setReplyText("");
       setGrillOpen(false);
       applyItem(res.item ?? { ...selected, status: "resolved", resolved_ms: Date.now(), snooze_until_ms: null });
@@ -634,7 +634,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             <div className="pane-note">{statusFilter === "open" ? "Nothing needs you." : "Nothing here."}</div>
           ) : (
             items.map((item) => {
-              const needsYou = item.status === "open" && (item.kind === "question" || item.kind === "plan" || item.kind === "launch" || item.kind === "amendment");
+              const needsYou = item.status === "open" && (item.kind === "question" || item.kind === "plan" || item.kind === "launch" || item.kind === "amendment" || item.kind === "escalation");
               const snoozed = item.status === "open" && !isHandlingItem(item) && item.snooze_until_ms !== null && item.snooze_until_ms > Date.now();
               const rowTask = item.task_id ? tasksById[item.task_id] : undefined;
               const rowLocation = statusFilter === "in-progress" ? taskLocation(rowTask, repos) : null;
@@ -917,7 +917,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
 
             <div className={`detail-actions${grillRound.length > 0 ? " grill-actions" : ""}`}>
               <div className="action-row">
-                {selected.source_ref ? (
+                {selected.source_ref && selected.kind !== "escalation" ? (
                   <button className="btn btn-primary" onClick={() => void openConversation()} disabled={openBusy}>
                     {openBusy ? <Spinner /> : null}
                     {openBusy ? "Opening…" : "Open conversation"}
@@ -1091,7 +1091,9 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                 <textarea
                   ref={replyRef}
                   className="reply-input"
-                  placeholder="Reply to the agent's terminal…  (Cmd/Ctrl+Enter to send)"
+                  placeholder={selected.kind === "escalation"
+                    ? "Answer the epic agent — your reply starts the next cycle…  (Cmd/Ctrl+Enter to send)"
+                    : "Reply to the agent's terminal…  (Cmd/Ctrl+Enter to send)"}
                   value={replyText}
                   rows={3}
                   onChange={(e) => setReplyText(e.target.value)}

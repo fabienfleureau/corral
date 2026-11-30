@@ -1,27 +1,33 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import type {
-  EpicAgentE2e,
-  EpicAgentE2eStatus,
-  EpicAgentReport,
-  EpicAgentRunState,
-  EpicAgentSettings,
-  EpicAgentStep,
-  EpicAgentStepStatus,
-  EpicAgentView,
+import {
+  epicEscalationRef,
+  type EpicAgentE2e,
+  type EpicAgentE2eStatus,
+  type EpicAgentEscalation,
+  type EpicAgentReport,
+  type EpicAgentRunState,
+  type EpicAgentSettings,
+  type EpicAgentStep,
+  type EpicAgentStepStatus,
+  type EpicAgentView,
 } from "../shared/epic-agent.ts";
 import type { Db } from "./db.ts";
 import { DATA_NOT_INSTRUCTIONS } from "./dispatch.ts";
 import { MAX_EPIC_AGENT_MEMORY_CHARS, persistEpicMemory, prepareEpicMemory } from "./epic-agent-memory.ts";
 import { epicViews } from "./epic-graph.ts";
 import { favoriteForPath, type Favorite } from "./favorites.ts";
-import type { Epic, Repo } from "./types.ts";
+import type { Epic, Item, Repo } from "./types.ts";
 import type { WorkerBackend } from "./worker.ts";
 
 const HOUR = 3_600_000;
 const START_GRACE = 5 * 60_000;
 const STEP_STATUSES: readonly EpicAgentStepStatus[] = ["done", "in_progress", "pending", "blocked"];
 const E2E_STATUSES: readonly EpicAgentE2eStatus[] = ["passed", "failed", "skipped", "not_applicable"];
+const ESCALATIONS: readonly EpicAgentEscalation[] = ["blockers_only", "every_cycle", "off"];
+/** The inbox item body is Markdown the human reads; keep it well under the item limits. */
+const ESCALATION_BODY_MAX = 8000;
+const ESCALATION_REPLY_MAX = 6000;
 
 export interface EpicAgentDeps {
   /** Read at launch so config changes apply to the next cycle. */
@@ -34,6 +40,8 @@ export interface EpicAgentDeps {
   corralToken?: () => string;
   /** Optional SSE broadcast so the Epic page refreshes when a cycle updates. */
   onUpdate?: (epicId: string) => void;
+  /** Optional SSE broadcast so the inbox refreshes when an escalation is created, updated or resolved. */
+  onItem?: (item: Item, created: boolean) => void;
 }
 
 type Row = {
@@ -47,6 +55,7 @@ type Row = {
   error: string | null;
   report: string | null;
   report_ms: number | null;
+  pending_instruction: string | null;
 };
 
 function defaultSettings(epic: Epic): EpicAgentSettings {
@@ -55,6 +64,7 @@ function defaultSettings(epic: Epic): EpicAgentSettings {
     favorite: epic.favorite_name ?? "",
     intervalHours: 0,
     context: "",
+    escalation: "blockers_only",
   };
 }
 
@@ -65,6 +75,7 @@ function storedSettings(json: string, epic: Epic): EpicAgentSettings {
     favorite: raw.favorite ?? epic.favorite_name ?? "",
     intervalHours: raw.intervalHours === 1 || raw.intervalHours === 24 ? raw.intervalHours : 0,
     context: raw.context ?? "",
+    escalation: ESCALATIONS.includes(raw.escalation as EpicAgentEscalation) ? raw.escalation as EpicAgentEscalation : "blockers_only",
   };
 }
 
@@ -299,6 +310,80 @@ export function epicAgentPrompt(ctx: EpicPromptContext): string {
   ].join("\n\n");
 }
 
+export interface EpicEscalationInput {
+  epic: Pick<Epic, "jira_key" | "title">;
+  /** The validated report of the cycle that just finished; null when it failed before reporting. */
+  report: EpicAgentReport | null;
+  /** Why the cycle failed, when it did. */
+  error: string | null;
+  policy: EpicAgentEscalation;
+  /** Omnigent session to inspect for a failed cycle. */
+  sessionUrl?: string | null;
+  now: number;
+}
+
+function plural(count: number, one: string): string {
+  return `${count} ${one}${count === 1 ? "" : "s"}`;
+}
+
+function findingSection(title: string, entries: string[]): string | null {
+  if (!entries.length) return null;
+  return [`## ${title}`, "", ...entries.map((entry) => `- ${entry.trim().replace(/\n/g, "\n  ")}`)].join("\n");
+}
+
+/**
+ * The inbox escalation for a finished cycle, or null when this cycle has
+ * nothing to escalate under the configured policy. Pure so the policy and the
+ * item text can be tested without a runner.
+ */
+export function epicEscalationContent(input: EpicEscalationInput): { title: string; summary: string; body: string } | null {
+  if (input.policy === "off") return null;
+  const { report, error } = input;
+  const failed = Boolean(error);
+  const clarifications = report?.clarifications ?? [];
+  const problems = report?.problems ?? [];
+  const specGaps = report?.specGaps ?? [];
+  const findings = clarifications.length + problems.length + specGaps.length;
+  if (input.policy === "blockers_only" && !failed && findings === 0) return null;
+
+  const key = input.epic.jira_key;
+  const counts = [
+    clarifications.length ? plural(clarifications.length, "clarification") : "",
+    problems.length ? plural(problems.length, "problem") : "",
+    specGaps.length ? plural(specGaps.length, "missing spec") : "",
+  ].filter(Boolean);
+  const summary = failed
+    ? "cycle failed"
+    : counts.length ? counts.join(" · ") : "cycle report";
+  const title = failed
+    ? `Epic ${key} cycle failed`
+    : clarifications.length ? `Epic ${key} needs an answer` : `Epic ${key} needs you`;
+
+  const steps = report?.steps ?? [];
+  const done = steps.filter((step) => step.status === "done").length;
+  const lines = [
+    `**${key} · ${input.epic.title}**`,
+    "",
+    failed
+      ? `The cycle that started ${new Date(input.now).toISOString().slice(0, 16).replace("T", " ")} UTC failed: ${error}`
+      : `The cycle that finished ${new Date(input.now).toISOString().slice(0, 16).replace("T", " ")} UTC reported ${summary}${steps.length ? ` and ${done}/${steps.length} steps done` : ""}.`,
+  ];
+  if (input.sessionUrl) lines.push("", `Session: ${input.sessionUrl}`);
+  const sections = [
+    findingSection("Clarifications needed", clarifications),
+    findingSection("Problems & blockers", problems),
+    findingSection("Missing specs & info", specGaps),
+  ].filter((section): section is string => Boolean(section));
+  if (report?.summary) sections.push(["## What the agent reported", "", report.summary.trim()].join("\n"));
+  if (sections.length) lines.push("", ...sections.flatMap((section) => [section, ""]));
+  lines.push(
+    "---",
+    "Reply here to answer: your reply becomes the next cycle's one-time instruction and starts it. Standing constraints belong in the epic agent's persistent context on the Epic page.",
+  );
+  const body = lines.join("\n").trim();
+  return { title, summary, body: body.length > ESCALATION_BODY_MAX ? `${body.slice(0, ESCALATION_BODY_MAX - 1)}…` : body };
+}
+
 export class EpicAgentRunner {
   private db: Db;
   private worker: Pick<WorkerBackend, "start" | "get" | "list" | "lastRunOutcome" | "inspectUrl" | "archive">;
@@ -342,6 +427,7 @@ export class EpicAgentRunner {
         ? (row?.finished_ms == null ? this.clock() : row.finished_ms + settings.intervalHours * HOUR)
         : null,
       report: row?.report ? JSON.parse(row.report) as EpicAgentReport : null,
+      escalationItemId: this.db.findOpenItemBySource(epicEscalationRef(epic.id), "escalation")?.id ?? null,
     };
   }
 
@@ -356,6 +442,7 @@ export class EpicAgentRunner {
       favorite: text(raw.favorite ?? "", "favorite", 200, true),
       intervalHours,
       context: text(raw.context ?? "", "context", 6000, true),
+      escalation: raw.escalation === undefined ? "blockers_only" : oneOf(raw.escalation, "escalation policy", ESCALATIONS),
     };
     if (settings.repoPath && !isAbsolute(settings.repoPath)) throw new Error("Working directory must be absolute");
     if (settings.favorite && !favoriteForPath(settings.favorite, settings.repoPath, this.deps.favorites(), this.deps.repos())) {
@@ -385,6 +472,28 @@ export class EpicAgentRunner {
     return this.view(epicId, epic)!;
   }
 
+  /**
+   * A human answer to this epic's inbox escalation. It becomes the next cycle's
+   * one-time instruction: a cycle starts now when the agent is idle, otherwise
+   * the answer waits for the cycle in flight and the next tick starts one.
+   */
+  answer(epicId: string, reply: string): EpicAgentView {
+    const note = text(reply, "reply", ESCALATION_REPLY_MAX);
+    const epic = this.db.getEpic(epicId);
+    if (!epic) throw new Error("Epic not found");
+    const row = this.row(epicId);
+    const view = this.viewFromRow(epic, row);
+    this.favoriteFor(view.settings);
+    if (!row) {
+      this.db.stmt("INSERT OR IGNORE INTO epic_agents (epic_id, settings) VALUES (?, ?)").run(epicId, JSON.stringify(view.settings));
+    }
+    // Several answers can queue up while a cycle runs: keep the newest ones.
+    const pending = [row?.pending_instruction?.trim(), note].filter(Boolean).join("\n\n").slice(-ESCALATION_REPLY_MAX);
+    this.db.stmt("UPDATE epic_agents SET pending_instruction = ? WHERE epic_id = ?").run(pending, epicId);
+    if (!this.busy.has(epicId) && !row?.run_name) void this.launch(epic, view, pending);
+    return this.view(epicId, epic)!;
+  }
+
   async tick(): Promise<void> {
     const rows = this.db.stmt("SELECT * FROM epic_agents").all() as unknown as Row[];
     await Promise.all(rows.map(async (row) => {
@@ -397,9 +506,23 @@ export class EpicAgentRunner {
         try { await this.collect(epic, row); }
         catch { this.setError(epicId, row.run_name, "Cannot read the epic agent run from Omnigent. Corral will retry."); }
         finally { this.busy.delete(epicId); }
+        // An answer that waited for this cycle starts the next one right away.
+        const next = this.row(epicId);
+        const queued = next && !next.run_name ? next.pending_instruction?.trim() ?? "" : "";
+        if (next && queued) {
+          try { await this.launch(epic, this.viewFromRow(epic, next), queued); }
+          catch (error) { this.failPending(epicId, error); }
+        }
         return;
       }
       const view = this.viewFromRow(epic, row);
+      // An answer to an inbox escalation starts a cycle as soon as the agent is free.
+      const pending = row.pending_instruction?.trim() ?? "";
+      if (pending) {
+        try { await this.launch(epic, view, pending); }
+        catch (error) { this.failPending(epicId, error); }
+        return;
+      }
       if (view.nextRunMs !== null && this.clock() >= view.nextRunMs) {
         await this.launch(epic, view);
       }
@@ -423,7 +546,8 @@ export class EpicAgentRunner {
     const name = `Epic ${epic.jira_key} · ${randomUUID().slice(0, 8)}`;
     const startedMs = this.clock();
     const claim = this.db.stmt(`
-      UPDATE epic_agents SET run_name = ?, run_state = 'starting', started_ms = ?, address = NULL, error = NULL
+      UPDATE epic_agents SET run_name = ?, run_state = 'starting', started_ms = ?, address = NULL, error = NULL,
+        pending_instruction = NULL
       WHERE epic_id = ? AND run_name IS NULL
     `).run(name, startedMs, epic.id);
     if (!claim.changes) return;
@@ -571,12 +695,83 @@ export class EpicAgentRunner {
       WHERE epic_id = ? AND run_name = ?
     `).run(now, JSON.stringify({ ...report, memory }), now, epic.id, row.run_name);
     await this.worker.archive?.(session.address).catch(() => undefined);
+    this.escalate(epic, settings, {
+      report: { ...report, memory },
+      error: null,
+      sessionUrl: this.worker.inspectUrl?.(session.address) ?? null,
+    });
     this.deps.onUpdate?.(epic.id);
   }
 
   private finish(epicId: string, name: string | null, error: string): void {
     this.db.stmt("UPDATE epic_agents SET run_name = NULL, run_state = 'failed', finished_ms = ?, error = ? WHERE epic_id = ? AND run_name = ?")
       .run(this.clock(), error, epicId, name);
+    const epic = this.db.getEpic(epicId);
+    const row = this.row(epicId);
+    if (epic && row) {
+      this.escalate(epic, storedSettings(row.settings, epic), {
+        report: null,
+        error,
+        sessionUrl: row.address ? this.worker.inspectUrl?.(row.address) ?? null : null,
+      });
+    }
+    this.deps.onUpdate?.(epicId);
+  }
+
+  /**
+   * Keep one deduplicated inbox item per epic in sync with the last cycle: a
+   * failed run or a cycle that flags clarifications, problems or missing specs
+   * raises it, and a later clean cycle resolves it.
+   */
+  private escalate(epic: Epic, settings: EpicAgentSettings, input: {
+    report: EpicAgentReport | null;
+    error: string | null;
+    sessionUrl: string | null;
+  }): void {
+    if (settings.escalation === "off") return;
+    const ref = epicEscalationRef(epic.id);
+    const existing = this.db.findOpenItemBySource(ref, "escalation");
+    const now = this.clock();
+    const content = epicEscalationContent({
+      epic,
+      report: input.report,
+      error: input.error,
+      policy: settings.escalation,
+      sessionUrl: input.sessionUrl,
+      now,
+    });
+    if (!content) {
+      // Nothing to escalate any more: the item that asked the question is done.
+      if (existing) {
+        this.db.updateItem(existing.id, { status: "resolved", resolved_ms: now, snooze_until_ms: null });
+        const resolved = this.db.getItem(existing.id);
+        if (resolved) this.deps.onItem?.(resolved, false);
+      }
+      return;
+    }
+    if (existing) {
+      this.db.updateItem(existing.id, {
+        status: "open", title: content.title, summary: content.summary, body: content.body, resolved_ms: null,
+      });
+      const updated = this.db.getItem(existing.id);
+      if (updated) this.deps.onItem?.(updated, false);
+      return;
+    }
+    const item: Item = {
+      id: randomUUID(), kind: "escalation", status: "open", title: content.title, summary: content.summary,
+      body: content.body, context: "", options: null, ready: 1, handling: 0, source_ref: ref, task_id: null,
+      structured: 1, created_ms: now, updated_ms: now, resolved_ms: null, snooze_until_ms: null,
+    };
+    this.db.insertItem(item);
+    this.deps.onItem?.(item, true);
+  }
+
+  /** A queued answer could not start its cycle: keep it and say why. */
+  private failPending(epicId: string, error: unknown): void {
+    const message = `Cannot start the cycle for the inbox answer: ${(error instanceof Error ? error.message : String(error)).slice(0, 360)}`;
+    const row = this.row(epicId);
+    if (row?.error === message) return;
+    this.db.stmt("UPDATE epic_agents SET error = ? WHERE epic_id = ?").run(message, epicId);
     this.deps.onUpdate?.(epicId);
   }
 

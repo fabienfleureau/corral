@@ -26,6 +26,10 @@ test("screenshot fixture includes representative synthetic task settings", () =>
     assert.ok(stopped && stopped.structured === 0 && stopped.body.includes("**Evidence checks out**"), "an auto-captured item carries Markdown for the inbox screenshots");
     assert.ok(stopped.body.includes("https://claude.ai/public/artifacts/"), "an auto-captured item includes a Claude KPI artifact link");
     assert.equal(db.listItems({ kind: "launch" }).length, 0, "a ready epic task waits on the Epic page, not in the inbox");
+    const escalation = db.listItems({ kind: "escalation", status: "open" });
+    assert.equal(escalation.length, 1, "the Epic page shows the open inbox escalation it raised");
+    assert.equal(escalation[0].source_ref, "epic-agent:sample-epic");
+    assert.match(escalation[0].body, /## Clarifications needed/, "the escalation item renders Markdown in the inbox");
     assert.deepEqual(db.listRepos().map(r => [r.name, r.context]), [["example-project", null], ["side-project", "personal"]]);
     const pulls = JSON.parse((db.raw.prepare("SELECT pulls FROM pull_snapshot WHERE id = 1").get() as { pulls: string }).pulls) as { awaitingMe: boolean; isMine: boolean }[];
     assert.ok(pulls.some((p) => p.awaitingMe && p.isMine), "the human's own PR is listed");

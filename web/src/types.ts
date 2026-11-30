@@ -56,7 +56,7 @@ export type Task = {
 
 export type Item = {
   id: string;
-  kind: "question" | "pr" | "digest" | "plan" | "launch" | "amendment";
+  kind: "question" | "pr" | "digest" | "plan" | "launch" | "amendment" | "escalation";
   status: "open" | "resolved" | "archived";
   title: string;
   summary: string; // structured summary ("" until summarized)

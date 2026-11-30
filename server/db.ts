@@ -304,6 +304,10 @@ export class Db {
     if (!names.has("decision")) this.raw.exec(`ALTER TABLE items ADD COLUMN decision TEXT`);
     if (!names.has("next_step")) this.raw.exec(`ALTER TABLE items ADD COLUMN next_step TEXT`);
 
+    const agentCols = new Set((this.raw.prepare("PRAGMA table_info(epic_agents)").all() as { name: string }[]).map((c) => c.name));
+    // A human answer to an inbox escalation, kept until a cycle can consume it.
+    if (!agentCols.has("pending_instruction")) this.raw.exec(`ALTER TABLE epic_agents ADD COLUMN pending_instruction TEXT`);
+
     const taskCols = this.raw.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
     const taskNames = new Set(taskCols.map((c) => c.name));
     if (!taskNames.has("pr_url")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN pr_url TEXT`);
@@ -594,7 +598,10 @@ export class Db {
       const launchItems = this.stmt(
         `SELECT DISTINCT i.id FROM items i JOIN tasks t ON t.id = i.task_id WHERE t.epic_id = ? AND i.kind = 'launch' AND i.status = 'open'`,
       ).all(id) as unknown as { id: string }[];
-      const archivedItemIds = [...new Set([...amendmentItems, ...launchItems].map((r) => r.id))];
+      const escalationItems = this.stmt(
+        `SELECT id FROM items WHERE kind = 'escalation' AND source_ref = ? AND status = 'open'`,
+      ).all(`epic-agent:${id}`) as unknown as { id: string }[];
+      const archivedItemIds = [...new Set([...amendmentItems, ...launchItems, ...escalationItems].map((r) => r.id))];
       const now = Date.now();
       for (const itemId of archivedItemIds) {
         this.stmt(`UPDATE items SET status = 'archived', resolved_ms = ?, updated_ms = ? WHERE id = ?`).run(now, now, itemId);
@@ -827,6 +834,11 @@ export class Db {
 
   findOpenItemForTask(taskId: string, kind: ItemKind): Item | null {
     return (this.stmt(`SELECT * FROM items WHERE task_id = ? AND kind = ? AND status = 'open' ORDER BY created_ms DESC LIMIT 1`).get(taskId, kind) as unknown as Item) ?? null;
+  }
+
+  /** The one open item a producer owns by `source_ref` and kind — the dedup key for escalations. */
+  findOpenItemBySource(sourceRef: string, kind: ItemKind): Item | null {
+    return (this.stmt(`SELECT * FROM items WHERE source_ref = ? AND kind = ? AND status = 'open' ORDER BY created_ms DESC LIMIT 1`).get(sourceRef, kind) as unknown as Item) ?? null;
   }
 
   listOpenItemsForTask(taskId: string, kind: ItemKind): Item[] {

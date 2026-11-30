@@ -2,6 +2,27 @@ export type EpicAgentStepStatus = "done" | "in_progress" | "pending" | "blocked"
 export type EpicAgentE2eStatus = "passed" | "failed" | "skipped" | "not_applicable";
 export type EpicAgentRunState = "starting" | "running" | "blocked" | "complete" | "failed";
 
+/**
+ * When a finished cycle raises an inbox escalation: only when it flags
+ * clarifications, problems, missing specs or a failed run (`blockers_only`),
+ * after every cycle (`every_cycle`), or never (`off`).
+ */
+export type EpicAgentEscalation = "blockers_only" | "every_cycle" | "off";
+
+/** The inbox item an epic's escalation lives in is found by this source_ref. */
+export const EPIC_ESCALATION_REF_PREFIX = "epic-agent:";
+
+export function epicEscalationRef(epicId: string): string {
+  return `${EPIC_ESCALATION_REF_PREFIX}${epicId}`;
+}
+
+/** The epic an escalation item belongs to, or null when it is not an escalation. */
+export function epicIdFromEscalationRef(ref: string | null | undefined): string | null {
+  if (!ref || !ref.startsWith(EPIC_ESCALATION_REF_PREFIX)) return null;
+  const epicId = ref.slice(EPIC_ESCALATION_REF_PREFIX.length).trim();
+  return epicId || null;
+}
+
 export interface EpicAgentSettings {
   /** Working directory for the autonomous epic cycle; any absolute folder path. */
   repoPath: string;
@@ -11,6 +32,8 @@ export interface EpicAgentSettings {
   intervalHours: 0 | 1 | 24;
   /** Persistent operator context, conventions and constraints saved across cycles. */
   context: string;
+  /** Inbox escalation policy for finished cycles (default `blockers_only`). */
+  escalation: EpicAgentEscalation;
 }
 
 export interface EpicAgentStep {
@@ -50,4 +73,6 @@ export interface EpicAgentView {
   reportMs: number | null;
   nextRunMs: number | null;
   report: EpicAgentReport | null;
+  /** Open inbox escalation waiting for the human, if one exists. */
+  escalationItemId: string | null;
 }

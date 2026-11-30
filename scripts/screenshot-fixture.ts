@@ -341,6 +341,7 @@ export function seedEpic(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
     favorite: "Careful review",
     intervalHours: 24,
     context: "Use millimetres everywhere; keep legacy size labels read-only during migration.",
+    escalation: "blockers_only",
   };
   const agentReport = {
     summary: "Implemented the widget storage layer and verified the API + storage flow end-to-end.\n\n- **2 of 4** discovered steps are complete\n- Waiting on a clarification before updating the console form",
@@ -380,6 +381,36 @@ export function seedEpic(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
     VALUES (?, ?, 'complete', ?, ?, ?)`).run(
     "sample-epic", JSON.stringify(agentSettings), JSON.stringify(agentReport), now, now,
   );
+  // The last cycle flagged a clarification, so the epic has an inbox escalation
+  // waiting: the item the human answers instead of opening the Epic page.
+  const escalationItem: Item = {
+    id: "sample-epic-escalation", kind: "escalation", status: "open", title: "Epic EX-100 needs an answer",
+    summary: "1 clarification · 1 problem · 1 missing spec",
+    body: [
+      "**EX-100 · Widget sizes across the platform**",
+      "",
+      `The cycle that finished ${new Date(now).toISOString().slice(0, 16).replace("T", " ")} UTC reported 1 clarification · 1 problem · 1 missing spec and 2/4 steps done.`,
+      "",
+      "## Clarifications needed",
+      "",
+      "- Should the console accept decimal millimetres (e.g. `12.5 mm`) or whole integers only?",
+      "",
+      "## Problems & blockers",
+      "",
+      "- `side-project` console build failed on an unrelated Node 20 lockfile check; needs lockfile refresh before the UI PR.",
+      "",
+      "## Missing specs & info",
+      "",
+      "- Design v2 specifies millimetres but does not define minimum/maximum allowed values or rounding rules.",
+      "",
+      "---",
+      "Reply here to answer: your reply becomes the next cycle's one-time instruction and starts it. Standing constraints belong in the epic agent's persistent context on the Epic page.",
+    ].join("\n"),
+    context: "", options: null, ready: 1, handling: 0,
+    source_ref: "epic-agent:sample-epic", task_id: null, structured: 1,
+    created_ms: now, updated_ms: now, resolved_ms: null, snooze_until_ms: null,
+  };
+  db.insertItem(escalationItem);
 }
 
 export function seedMultiRepo(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
