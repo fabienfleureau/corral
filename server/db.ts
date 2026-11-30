@@ -785,12 +785,6 @@ export class Db {
     this.stmt(`UPDATE items SET snooze_until_ms = ?, snooze_count = snooze_count + 1, updated_ms = ? WHERE id = ?`).run(untilMs, Date.now(), id);
   }
 
-  /** Save the human's decision and resume line for an item (focus view).
-   *  Empty text clears the field; nothing else changes. */
-  saveNextStep(id: string, decision: string | null, nextStep: string | null): void {
-    this.stmt(`UPDATE items SET decision = ?, next_step = ?, updated_ms = ? WHERE id = ?`).run(decision, nextStep, Date.now(), id);
-  }
-
   getItem(id: string): Item | null {
     const row = this.stmt(`SELECT * FROM items WHERE id = ?`).get(id);
     return (row as unknown as Item) ?? null;

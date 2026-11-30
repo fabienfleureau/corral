@@ -80,5 +80,10 @@ recap that reads well and is wrong remains possible; the correction line and the
 dispatch snapshot bound it but do not remove it. Snoozing now counts as having
 started an item, a deliberate departure from the first study.
 
+Implementation: [PR #273](https://github.com/fabienfleureau/corral/pull/273)
+removes the detail-pane form, its queue line, the browser call and the
+`next-step` route. The columns stay in the schema, unused; the focus order still
+reads them until `touched_ms` lands with the recap.
+
 Design spec:
 [2026-12-01-inbox-item-recap-study.md](../superpowers/specs/2026-12-01-inbox-item-recap-study.md).

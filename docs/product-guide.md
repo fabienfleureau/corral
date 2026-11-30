@@ -148,15 +148,14 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   available. Tasks whose session went idle, finished, or failed leave **In
   progress**.
 - **Focus view** — **Focus** in the inbox toolbar shows one item at a time
-  instead of the queue: the item you already started (the one carrying a note),
-  otherwise the oldest request still waiting. **Skip** passes on the item in
+  instead of the queue: the oldest request still waiting unless an item carries
+  a note saved before the editor was removed. **Skip** passes on the item in
   front without touching it; **Full queue** returns to the list, which nothing
-  else changed. Each item's detail pane has a **Next step** panel with two
-  fields only you fill in: the **Decision** it asks you for and the **First
-  action** to take. Both come back with the item next time and clear once it is
-  answered, acknowledged or archived; the Open list also shows the saved action
-  under the item's title. Focus mode is remembered in the browser and off by
-  default ([ADR 0029](adr/0029-inbox-focus-view.md), from the
+  else changed. The Next step form and its route are gone, so no new note can be
+  written from Corral. Saved notes still clear when the item is answered,
+  acknowledged or archived ([ADR 0031](adr/0031-inbox-item-recap-and-handoff.md)).
+  Focus mode is remembered in the browser and off by default
+  ([ADR 0029](adr/0029-inbox-focus-view.md), from the
   [focus study](superpowers/specs/2026-11-30-inbox-focus-study.md)).
 - **PR loop** — Corral watches each task's PR/MR. Review comments, merge
   conflicts, and failing CI checks (bounded to 2 automatic attempts per head
