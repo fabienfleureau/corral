@@ -102,7 +102,6 @@ A failed cycle leaves the previous report available.
 - `POST /api/items/:id/resolve` → `Item` — the inbox labels this action **Acknowledge**; the stored status stays `resolved`
 - `POST /api/items/:id/archive` → `Item`
 - `POST /api/items/:id/snooze` `{until_ms?}` → `Item` (default +1h); increments `snooze_count`
-- `POST /api/items/:id/next-step` `{decision?, next_step?}` → `Item` — saves the human's own decision and one-line resume note for the focus view ([ADR 0029](docs/adr/0029-inbox-focus-view.md)). At least one field is required; each is trimmed, up to 500 characters, and blank or `null` clears it, an omitted field is left alone. 400 for a non-string, oversized or empty patch; 404 for an unknown item. A reply, **Acknowledge**, **Archive** or the agent resuming the item clears both
 - `POST /api/prs/sync` → `{ok, ran}` — starts a background re-check of every dispatched/done task with a known PR (throttled to once per 30s; `ran: false` when skipped). A merged PR completes the task and archives all its items, and records `merged_ms` and `merge_readiness` on the task once; a closed one resolves the PR item. Updates are broadcast as PRs are re-checked. Each successful check also stores the last observed state in the task's `pr_meta.pr` (`state`, `mergeable`, `checks`, unresolved `threads` ids/count, readiness `reasons`, `checked_ms`) without changing `updated_ms`; it is evidence for the improvement digest, not task activity.
 
 ### Tasks

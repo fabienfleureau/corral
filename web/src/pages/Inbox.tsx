@@ -10,9 +10,8 @@ import { Markdown } from "../markdown";
 import { ItemBody } from "../item-body";
 import { PlanView, type PlanStaleConflict } from "../PlanView";
 import { clearPlanDraft } from "../plan-draft";
-import { agentRunStatus, focusInboxItem, hasNextStep, inProgressInboxItems, inProgressInboxTasks, isHandlingItem, isRepeatSnoozed, openInboxItems, repeatSnoozedFirst, selectedInboxItem, taskLocation, type AgentRunStatus } from "../inbox-selection";
+import { agentRunStatus, focusInboxItem, inProgressInboxItems, inProgressInboxTasks, isHandlingItem, isRepeatSnoozed, openInboxItems, repeatSnoozedFirst, selectedInboxItem, taskLocation, type AgentRunStatus } from "../inbox-selection";
 import { browserStorage, readInboxFocus, rememberInboxFocus } from "../inbox-focus";
-import { NextStepNote } from "../NextStepNote";
 import { INBOX_ACTION_COOLDOWN_MS, inboxActionsLocked } from "../inbox-action-lock";
 import { useVisibleInboxItems } from "../use-visible-inbox-items";
 import { inboxTitle, itemDisplayTitle } from "../inbox-title";
@@ -661,11 +660,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   <KindIcon kind={item.kind} />
                   <span className="item-row-main">
                     <span className="item-row-title">{titleText}</span>
-                    {hasNextStep(item) ? (
-                      <span className="item-row-next-step" title={item.next_step ?? ""}>
-                        {item.next_step}
-                      </span>
-                    ) : null}
                     {rowLocation ? (
                       <span className="item-row-context" title={rowLocation.path}>
                         {rowLocation.isRepo ? rowLocation.label : rowLocation.path}
@@ -888,7 +882,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             </div>
 
             <div className="detail-body">
-              <NextStepNote key={selected.id} item={selected} onSaved={applyItem} />
               {selected.kind === "plan" && linkedTask?.kind === "spec" ? (
                 <PlanView
                   item={selected}

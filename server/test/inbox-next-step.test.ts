@@ -1,3 +1,6 @@
+// The note editor is gone; the schema columns and focus behaviour it left
+// behind still need to stay stable until the recap replaces the note.
+
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -5,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Db } from "../db.ts";
-import { createHttpServer, MAX_NEXT_STEP_CHARS, type AppState } from "../api.ts";
-import { focusInboxItem, focusQueue, hasNextStep } from "../../web/src/inbox-selection.ts";
+import { createHttpServer, type AppState } from "../api.ts";
+import { focusInboxItem, focusQueue } from "../../web/src/inbox-selection.ts";
 import { INBOX_FOCUS_KEY, readInboxFocus, rememberInboxFocus } from "../../web/src/inbox-focus.ts";
 import type { Item } from "../types.ts";
 import type { Item as WebItem } from "../../web/src/types.ts";
@@ -54,60 +57,16 @@ async function withServer(run: (ctx: { db: Db; post: (path: string, body?: unkno
   }
 }
 
-test("the human's decision and next step are stored on the item", async () => {
+test("the next-step route is gone", async () => {
   await withServer(async ({ db, post }) => {
     db.insertItem(item("q1"));
-    const saved = await post("/api/items/q1/next-step", { decision: "  Can I confirm Friday?  ", next_step: "Check support cover" });
-    assert.equal(saved.status, 200);
-    assert.equal(saved.data.decision, "Can I confirm Friday?");
-    assert.equal(saved.data.next_step, "Check support cover");
-    assert.equal(hasNextStep(saved.data as unknown as WebItem), true);
-    assert.equal(db.getItem("q1")?.next_step, "Check support cover");
+    const saved = await post("/api/items/q1/next-step", { decision: "Confirm Friday" });
+    assert.equal(saved.status, 404);
+    assert.equal(db.getItem("q1")?.decision, null);
   });
 });
 
-test("a partial patch keeps the other field and blank text clears it", async () => {
-  await withServer(async ({ db, post }) => {
-    db.insertItem(item("q1"));
-    await post("/api/items/q1/next-step", { decision: "Confirm Friday", next_step: "Check cover" });
-    const onlyDecision = await post("/api/items/q1/next-step", { decision: "Confirm Thursday" });
-    assert.equal(onlyDecision.data.decision, "Confirm Thursday");
-    assert.equal(onlyDecision.data.next_step, "Check cover");
-    const cleared = await post("/api/items/q1/next-step", { next_step: "   " });
-    assert.equal(cleared.data.next_step, null);
-    assert.equal(cleared.data.decision, "Confirm Thursday");
-  });
-});
-
-test("the next-step route rejects bad input and unknown items", async () => {
-  await withServer(async ({ db, post }) => {
-    db.insertItem(item("q1"));
-    assert.equal((await post("/api/items/q1/next-step", {})).status, 400);
-    assert.equal((await post("/api/items/q1/next-step", { decision: 42 })).status, 400);
-    assert.equal((await post("/api/items/q1/next-step", { next_step: "x".repeat(MAX_NEXT_STEP_CHARS + 1) })).status, 400);
-    assert.equal((await post("/api/items/missing/next-step", { decision: "x" })).status, 404);
-    const stored = db.getItem("q1");
-    assert.equal(stored?.decision, null);
-    assert.equal(stored?.next_step, null);
-  });
-});
-
-test("acknowledging or archiving an item drops its note", async () => {
-  await withServer(async ({ db, post }) => {
-    db.insertItem(item("ack"));
-    db.insertItem(item("gone"));
-    for (const id of ["ack", "gone"]) await post(`/api/items/${id}/next-step`, { decision: "Confirm Friday", next_step: "Check cover" });
-    const acked = await post("/api/items/ack/resolve");
-    assert.equal(acked.data.status, "resolved");
-    assert.equal(acked.data.decision, null);
-    assert.equal(acked.data.next_step, null);
-    const archived = await post("/api/items/gone/archive");
-    assert.equal(archived.data.status, "archived");
-    assert.equal(archived.data.next_step, null);
-  });
-});
-
-test("the migration adds the note columns to an older database", () => {
+test("the migration keeps the note columns on an older database", () => {
   const dir = mkdtempSync(join(tmpdir(), "corral-next-step-"));
   const path = join(dir, "corral.db");
   try {
@@ -120,7 +79,7 @@ test("the migration adds the note columns to an older database", () => {
     const db = new Db(path);
     try {
       assert.equal(db.getItem("q1")?.next_step, null);
-      db.saveNextStep("q1", "Confirm Friday", "Check cover");
+      db.updateItem("q1", { decision: "Confirm Friday", next_step: "Check cover" });
       const saved = db.getItem("q1");
       assert.equal(saved?.decision, "Confirm Friday");
       assert.equal(saved?.next_step, "Check cover");
