@@ -38,6 +38,9 @@ export function seedScreenshotData(db: Db): void {
     // The task behind the auto-captured question: its closing message carries
     // Markdown, which must render as prose and not as a raw code block.
     { id: "sample-stopped-task", title: "Investigate proposed KPI improvement", status: "dispatched", target: "claude", model: null, reasoning: null },
+    // A task parked on a temporary provider quota: it stays under In progress
+    // with the paused badge instead of reading as a stopped run (ADR 0035).
+    { id: "sample-quota-paused", title: "Backfill the invoice export", status: "dispatched", target: "claude", model: null, reasoning: null },
     // A task whose label nearly matches a done one: the row shows the probable-repeat link.
     { id: "sample-repeat", title: "Update the project documentation again", status: "open", target: "codex", model: null, reasoning: null, repeat_of: "sample-done" },
     // A task archived (wrong repo) and recreated with the same label: the new row links its retry.
@@ -92,7 +95,7 @@ export function seedScreenshotData(db: Db): void {
     created_ms: now - 14 * 60_000, updated_ms: now - 14 * 60_000,
   });
 
-  // A deliberate reminder on a running task (ADR 0033): the row shows it and
+  // A deliberate reminder on a running task (ADR 0035): the row shows it and
   // the overflow menu offers to change or clear it.
   db.updateTask("sample-running", {
     reminder_until_ms: Date.now() + 3 * 3_600_000,
@@ -240,11 +243,14 @@ function seedAgentRuns(db: Db, now: number): void {
     { task_id: "sample-spec", address: "fixture-session-stopped", agent: "claude", last_status: "idle" },
     { task_id: "sample-stopped-task", address: "fixture-session-stopped-2", agent: "claude", last_status: "idle" },
     { task_id: "sample-epic-EX-102", address: "fixture-session-blocked", agent: "codex", last_status: "blocked" },
+    // Parked on a quota cap, probed again in three hours (ADR 0035).
+    { task_id: "sample-quota-paused", address: "fixture-session-quota", agent: "claude", last_status: "error" },
   ];
   for (const run of runs) {
     db.updateTask(run.task_id, { terminal_address: run.address }, false);
     db.upsertTerminal({ ...run, name: null, last_turn: 3, updated_ms: now });
   }
+  db.setTerminalPause("fixture-session-quota", "quota", Date.now() + 3 * 3_600_000);
 }
 
 /** Defined KPIs with a report, so the KPI page shows the two-column layout. */

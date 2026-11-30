@@ -100,7 +100,9 @@ CREATE TABLE IF NOT EXISTS terminals (
   agent TEXT,
   last_status TEXT,
   last_turn INTEGER NOT NULL DEFAULT 0,
-  updated_ms INTEGER NOT NULL
+  updated_ms INTEGER NOT NULL,
+  paused_reason TEXT,
+  paused_until_ms INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS metrics_events (
@@ -361,6 +363,11 @@ export class Db {
     if (!epicCols.some((c) => c.name === "repo_path")) this.raw.exec(`ALTER TABLE epics ADD COLUMN repo_path TEXT NOT NULL DEFAULT ''`);
     const repoCols = this.raw.prepare("PRAGMA table_info(repos)").all() as { name: string }[];
     if (!repoCols.some((c) => c.name === "context")) this.raw.exec(`ALTER TABLE repos ADD COLUMN context TEXT`);
+    // Quota pause (ADR 0035): a parked session says why and until when, so the
+    // inbox shows "paused" instead of "agent stopped" and a restart resumes it.
+    const terminalCols = this.raw.prepare("PRAGMA table_info(terminals)").all() as { name: string }[];
+    if (!terminalCols.some((c) => c.name === "paused_reason")) this.raw.exec(`ALTER TABLE terminals ADD COLUMN paused_reason TEXT`);
+    if (!terminalCols.some((c) => c.name === "paused_until_ms")) this.raw.exec(`ALTER TABLE terminals ADD COLUMN paused_until_ms INTEGER`);
     // Indexes covering hot queries and migrated columns (e.g. tasks.epic_id).
     this.raw.exec(`
       CREATE INDEX IF NOT EXISTS idx_tasks_jira_key ON tasks(jira_key);
@@ -1025,6 +1032,16 @@ export class Db {
   getTerminal(address: string): TrackedTerminal | null {
     const row = this.stmt(`SELECT * FROM terminals WHERE address = ?`).get(address);
     return (row as unknown as TrackedTerminal) ?? null;
+  }
+
+  /** Park a stopped session: the reason (`quota`) and when it will be probed again. */
+  setTerminalPause(address: string, reason: string, untilMs: number): void {
+    this.stmt(`UPDATE terminals SET paused_reason = ?, paused_until_ms = ? WHERE address = ?`).run(reason, untilMs, address);
+  }
+
+  /** The session is running again, escalated, or the human took over. */
+  clearTerminalPause(address: string): void {
+    this.stmt(`UPDATE terminals SET paused_reason = NULL, paused_until_ms = NULL WHERE address = ?`).run(address);
   }
 
   listTerminals(): TrackedTerminal[] {

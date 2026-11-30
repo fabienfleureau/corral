@@ -42,6 +42,7 @@ test("prompts doc: the inline prompt builders are documented", () => {
     ["tangentPrompt", "server/task-fork.ts"],
     ["planRevisionPrompt", "server/multi-repo.ts"],
     ["stoppedRetryPrompt", "server/stopped-retry.ts"],
+    ["quotaPausePrompt", "server/stopped-retry.ts"],
     ["summarizeText", "server/llm.ts"],
     ["taskTitlePrompt", "server/task-title.ts"],
     ["dailySummaryPrompt", "server/daily-summary.ts"],

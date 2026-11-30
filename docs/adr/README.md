@@ -24,7 +24,7 @@ They are required when a change makes or revisits such a decision.
 | [0013](0013-kpi-status-artifacts.md) | Proposed | KPI status artifacts run as Claude tasks |
 | [0014](0014-antigravity-permission-bypass.md) | Proposed | Antigravity sessions run with permission bypass |
 | [0015](0015-annotated-multi-repo-plan-revisions.md) | Proposed | Annotated revisions and revision-pinned approval for multi-repo plans |
-| [0016](0016-stopped-agent-retry-policy.md) | Accepted | Bounded automatic retries for stopped dispatched agents before inbox escalation |
+| [0016](0016-stopped-agent-retry-policy.md) | Accepted | Bounded automatic retries for stopped dispatched agents before inbox escalation (pause semantics refined by 0035) |
 | [0017](0017-epic-autonomous-agent.md) | Proposed | Opted-in autonomous epic implementation agent modeled after KPI cycles |
 | [0018](0018-epic-agent-creates-tasks.md) | Proposed | Epic import stores Jira child tickets without creating tasks; the epic agent creates tasks in the right repo and agent |
 | [0019](0019-pr-risk-triage-observe-only.md) | Proposed | Observe-only risk triage for PR inbox items |
@@ -43,6 +43,7 @@ They are required when a change makes or revisits such a decision.
 | [0032](0032-epic-agent-inbox-escalation.md) | Proposed | Epic agent cycles escalate clarifications, problems, missing specs and failures to one deduplicated inbox item; the reply is the next cycle's instruction |
 | [0033](0033-task-level-reminders-and-agent-waits.md) | Proposed | Deliberate reminders on items and tasks, and agent wait reports that park work with a wake-up |
 | [0034](0034-fork-task-and-tangent-side-thread.md) | Proposed | Fork a task as a second attempt on its own branch; ask a tangent as a read-only side thread |
+| [0035](0035-quota-aware-pause-and-auto-resume.md) | Accepted | Temporary quota/rate limits park the task as paused_quota and auto-resume on headroom; auth/billing stays fatal |
 
 Records 0001 and 0002 predate this index and retain their original concise text.
 Their status here reflects the repository's existing product rules.

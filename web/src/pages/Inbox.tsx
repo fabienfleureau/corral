@@ -88,12 +88,20 @@ function PrTriageBadge({ raw, detailed = false }: { raw: string | null | undefin
 }
 
 function AgentRunBadge({ status }: { status: AgentRunStatus }) {
-  const label = status === "running" ? "agent running" : status === "stopped" ? "agent stopped" : "agent status unknown";
+  const label = status === "running"
+    ? "agent running"
+    : status === "paused"
+      ? "paused on quota"
+      : status === "stopped"
+        ? "agent stopped"
+        : "agent status unknown";
   const title = status === "running"
     ? "Omnigent session is working or waiting on you."
-    : status === "stopped"
-      ? "Omnigent session stopped while this task is still dispatched."
-      : "No Omnigent session status is available for this task.";
+    : status === "paused"
+      ? "The provider's quota or rate limit stopped this run. Corral parks the task and resumes it automatically when headroom returns."
+      : status === "stopped"
+        ? "Omnigent session stopped while this task is still dispatched."
+        : "No Omnigent session status is available for this task.";
   return <span className={`badge badge-agent-${status}`} title={title}>{label}</span>;
 }
 
