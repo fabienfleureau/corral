@@ -577,7 +577,7 @@ export class CaptureEngine {
   private resolveOpenQuestions(opts: { address?: string | null; taskId?: string | null }, how: "auto" | "manual"): void {
     const now = Date.now();
     for (const item of this.db.openQuestionItemsFor(opts)) {
-      this.db.updateItem(item.id, { status: "resolved", resolved_ms: now, snooze_until_ms: null });
+      this.db.updateItem(item.id, { status: "resolved", resolved_ms: now, snooze_until_ms: null, decision: null, next_step: null });
       this.db.recordMetric("item.resolved", item.id, { how });
       this.hub.broadcast("item.updated", this.db.getItem(item.id));
     }

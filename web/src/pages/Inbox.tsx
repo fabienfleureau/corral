@@ -5,12 +5,14 @@ import type { KeyboardEvent } from "react";
 import { ApiError, api } from "../api";
 import type { Item, Repo, SessionInfo, Task, TrackedTerminal } from "../types";
 import { errText, formatTs, itemPrUrl, prLabel, snoozeUntil, timeAgo } from "../util";
-import { ExternalLinkIcon, JiraPill, KindIcon, RefreshIcon, Spinner } from "../ui";
+import { ExternalLinkIcon, FocusIcon, JiraPill, KindIcon, RefreshIcon, Spinner } from "../ui";
 import { Markdown } from "../markdown";
 import { ItemBody } from "../item-body";
 import { PlanView, type PlanStaleConflict } from "../PlanView";
 import { clearPlanDraft } from "../plan-draft";
-import { agentRunStatus, inProgressInboxItems, inProgressInboxTasks, isHandlingItem, isRepeatSnoozed, openInboxItems, repeatSnoozedFirst, selectedInboxItem, taskLocation, type AgentRunStatus } from "../inbox-selection";
+import { agentRunStatus, focusInboxItem, hasNextStep, inProgressInboxItems, inProgressInboxTasks, isHandlingItem, isRepeatSnoozed, openInboxItems, repeatSnoozedFirst, selectedInboxItem, taskLocation, type AgentRunStatus } from "../inbox-selection";
+import { browserStorage, readInboxFocus, rememberInboxFocus } from "../inbox-focus";
+import { NextStepNote } from "../NextStepNote";
 import { INBOX_ACTION_COOLDOWN_MS, inboxActionsLocked } from "../inbox-action-lock";
 import { useVisibleInboxItems } from "../use-visible-inbox-items";
 import { inboxTitle, itemDisplayTitle } from "../inbox-title";
@@ -204,6 +206,8 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const listSize = usePaneWidth("corral.inboxListWidth", LIST_DEFAULT_WIDTH, LIST_LIMITS);
   const { pins, togglePin, isPinned } = usePins("corral.inboxPins");
+  const [focusMode, setFocusMode] = useState(() => readInboxFocus(browserStorage()));
+  const [skippedFocusIds, setSkippedFocusIds] = useState<string[]>([]);
 
   const [replyText, setReplyText] = useState("");
   const [replyBusy, setReplyBusy] = useState(false);
@@ -315,14 +319,25 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
 
   const counts: Record<StatusFilter, number> = { open: openItems.length, snoozed: snoozedItems.length, "in-progress": inProgressItems.length + inProgressTasks.length };
 
-  // Auto-select the first row when nothing is selected.
+  // Auto-select the first row when nothing is selected. Focus mode picks its
+  // own item below: the started one, not the newest.
   useEffect(() => {
+    if (focusMode) return;
     if (selectedTaskId && statusFilter === "in-progress" && inProgressTasks.some((task) => task.id === selectedTaskId)) return;
     if (selectedTaskId) setSelectedTaskId(null);
     const current = selectedInboxItem(selected, items, statusFilter);
     if (current !== selected) setSelected(current ?? items[0] ?? null);
     else if (selected === null && items.length > 0) setSelected(items[0]);
-  }, [items, selected, selectedTaskId, inProgressTasks, statusFilter]);
+  }, [items, selected, selectedTaskId, inProgressTasks, statusFilter, focusMode]);
+
+  // Focus mode answers "what do I move forward now": the item with a saved
+  // step, else the oldest open request. Answering it brings the next one up.
+  const focusTarget = useMemo(() => focusInboxItem(openItems, skippedFocusIds), [openItems, skippedFocusIds]);
+  useEffect(() => {
+    if (!focusMode) return;
+    setSelectedTaskId(null);
+    if (focusTarget?.id !== selected?.id) setSelected(focusTarget);
+  }, [focusMode, focusTarget, selected?.id]);
 
   const tasksById = useMemo(() => {
     const map: Record<string, Task> = {};
@@ -511,6 +526,24 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
     setPlanNotice(null);
   };
 
+  const changeFocus = (on: boolean) => {
+    setFocusMode(on);
+    setSkippedFocusIds([]);
+    rememberInboxFocus(browserStorage(), on);
+    if (!on) return;
+    // One item at a time reads the queue the human can actually answer.
+    setStatusFilter("open");
+    setSelected(null);
+    setSelectedTaskId(null);
+    setPlanNotice(null);
+  };
+
+  /** Pass on the item in front, without touching it: the next one shows up. */
+  const skipFocusItem = () => {
+    if (!selected) return;
+    setSkippedFocusIds((prev) => (prev.includes(selected.id) ? prev : [...prev, selected.id]));
+  };
+
   const linkedTask = selected?.task_id ? tasksById[selected.task_id] ?? null : null;
   const selectedTask = selectedTaskId ? inProgressTasks.find((task) => task.id === selectedTaskId) ?? null : null;
   const selectedTaskLocation = taskLocation(selectedTask, repos);
@@ -525,7 +558,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const refreshStatus = `${loading ? "Refreshing inbox" : error ? "Inbox refresh failed" : "Inbox up to date"}. ${syncRequest === "requesting" ? "Requesting GitHub/GitLab PR sync" : syncRequest === "requested" ? "GitHub/GitLab PR sync requested; completion status unavailable" : syncRequest === "error" ? "GitHub/GitLab PR sync request failed" : "GitHub/GitLab PR sync not requested"}`;
 
   return (
-    <div className="page inbox-page" style={active ? undefined : { display: "none" }}>
+    <div className={`page inbox-page${focusMode ? " inbox-focus" : ""}`} style={active ? undefined : { display: "none" }}>
       <div className="list-pane" style={{ width: listSize.width }}>
         <div className="list-toolbar">
           <div className="chip-row">
@@ -540,6 +573,16 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            className="focus-toggle"
+            aria-pressed={focusMode}
+            aria-label="Focus on one item"
+            title="One item at a time: the item you started, else the oldest request"
+            onClick={() => changeFocus(!focusMode)}
+          >
+            <FocusIcon />
+          </button>
           <span className={`inbox-refresh-status ${error || syncRequest === "error" ? "inbox-refresh-error" : ""}`}
             role="status" aria-label={refreshStatus} title={refreshStatus}>
             {loading || syncRequest === "requesting" ? <Spinner /> : error || syncRequest === "error" ? "!" : "✓"}
@@ -618,6 +661,11 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   <KindIcon kind={item.kind} />
                   <span className="item-row-main">
                     <span className="item-row-title">{titleText}</span>
+                    {hasNextStep(item) ? (
+                      <span className="item-row-next-step" title={item.next_step ?? ""}>
+                        {item.next_step}
+                      </span>
+                    ) : null}
                     {rowLocation ? (
                       <span className="item-row-context" title={rowLocation.path}>
                         {rowLocation.isRepo ? rowLocation.label : rowLocation.path}
@@ -688,6 +736,34 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
       />
 
       <div className="detail-pane">
+        {focusMode ? (
+          <div className="focus-bar">
+            <span className="focus-bar-label">
+              <FocusIcon />
+              One item at a time
+            </span>
+            <span className="muted focus-bar-count">
+              {openItems.length - skippedFocusIds.filter((id) => openItems.some((item) => item.id === id)).length} left
+            </span>
+            <button
+              type="button"
+              className="btn"
+              onClick={skipFocusItem}
+              disabled={!selected}
+              title="Leave this item untouched and show the next one"
+            >
+              Skip
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => changeFocus(false)}
+              title="Back to the full queue"
+            >
+              Full queue
+            </button>
+          </div>
+        ) : null}
         {planNotice ? (
           <div
             className={`plan-approve-notice plan-approve-notice-${planNotice.kind}`}
@@ -749,7 +825,13 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             </div>
           </>
         ) : !selected ? (
-          <div className="pane-note">Select an item to review it.</div>
+          <div className="pane-note">
+            {focusMode
+              ? skippedFocusIds.length > 0 && openItems.length > 0
+                ? "Nothing left to start here. Open the full queue to pick one yourself."
+                : "Nothing needs you."
+              : "Select an item to review it."}
+          </div>
         ) : (
           <>
             <div className="detail-head">
@@ -806,6 +888,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             </div>
 
             <div className="detail-body">
+              <NextStepNote key={selected.id} item={selected} onSaved={applyItem} />
               {selected.kind === "plan" && linkedTask?.kind === "spec" ? (
                 <PlanView
                   item={selected}

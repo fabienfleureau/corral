@@ -71,6 +71,8 @@ export type Item = {
   resolved_ms: number | null;
   snooze_until_ms: number | null;
   snooze_count?: number; // times the human snoozed it; 2+ is flagged and sorted first
+  decision?: string | null; // the decision this item needs, in the human's words (focus view)
+  next_step?: string | null; // where to resume next time; cleared once answered or archived
 };
 
 export type SessionInfo = {

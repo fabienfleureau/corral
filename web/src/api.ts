@@ -226,6 +226,8 @@ export const api = {
   syncPrs: (): Promise<{ ok: boolean; ran: boolean }> => post<{ ok: boolean; ran: boolean }>("/api/prs/sync"),
   snoozeItem: (id: string, untilMs: number): Promise<Item> =>
     post<Item>(`/api/items/${id}/snooze`, { until_ms: untilMs }),
+  saveNextStep: (id: string, note: { decision?: string | null; next_step?: string | null }): Promise<Item> =>
+    post<Item>(`/api/items/${id}/next-step`, note),
 
   // ---- epics ----
   listEpics: async (): Promise<(Epic & { summary: EpicSummary })[]> => {
