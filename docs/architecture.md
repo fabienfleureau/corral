@@ -47,6 +47,7 @@ through the API. The diagram groups responsibilities, not separate services.
 | Platform listing | [`server/pulls.ts`](../server/pulls.ts) lists GitHub/GitLab PRs; [`server/repos.ts`](../server/repos.ts) handles git repositories; subprocesses use [`server/exec.ts`](../server/exec.ts) |
 | Jira and epics | [`server/jira.ts`](../server/jira.ts) handles Jira HTTP; [`server/jira-status.ts`](../server/jira-status.ts) advances lifecycle stages; [`server/epic.ts`](../server/epic.ts) syncs epic metadata, Jira child tickets (`epic_tickets`) and dependency links without creating Corral tasks ([ADR 0018](adr/0018-epic-agent-creates-tasks.md)); [`server/epic-orchestration.ts`](../server/epic-orchestration.ts) coordinates epic launch; [`server/epic-agent.ts`](../server/epic-agent.ts) runs opted-in autonomous epic implementation cycles with workspace memory in `.corral/epic-<key>-memory.md` ([ADR 0017](adr/0017-epic-autonomous-agent.md)) and operates real Corral tasks (creating, launching/dispatching, instructing, checking PRs and moving statuses) via Corral's HTTP API ([ADR 0020](adr/0020-epic-agent-operates-corral-tasks.md)) |
 | Persistence | [`server/db.ts`](../server/db.ts) owns schema, migrations and queries; [`server/task-events.ts`](../server/task-events.ts) records task history |
+| Merging tasks | [`server/task-merge.ts`](../server/task-merge.ts) validates a merge, builds the deterministic digest of the absorbed tasks and writes it into the merged task's description at creation (no LLM call, no dispatch-time injection), then links and archives the sources ([ADR 0030](adr/0030-merge-tasks-into-one.md)) |
 | Agent instructions | [`skills/`](../skills) holds injected conventions; [`docs/prompts.md`](prompts.md) registers file-based and inline prompts |
 | KPI monitoring | [`server/kpi.ts`](../server/kpi.ts) schedules opted-in, independent KPI analysis cycles, collects typed evidence from worker outcomes, keeps a bounded report memory, the measurement history and an optional goal baseline in SQLite and a per-KPI note in the working directory ([ADR 0005](adr/0005-kpi-scheduling-and-memory.md), [ADR 0008](adr/0008-kpi-memory-file.md)); a cycle's agent comes from a configured favorite and an arbitrary working directory ([ADR 0007](adr/0007-kpi-favorite-and-working-directory.md)) |
 | KPI artifacts | [`server/kpi-artifact.ts`](../server/kpi-artifact.ts) turns saved KPI reports into a private Claude artifact request with the sections chosen on the page; it dispatches an `ops` task so the URL comes back through the inbox ([ADR 0013](adr/0013-kpi-status-artifacts.md)) |
@@ -65,8 +66,11 @@ when a concrete change needs a narrower responsibility.
 
 ## A task from dispatch to review
 
-1. The API stores a task, or imports it from Jira. Dispatch assembles its prompt,
-   convention files, optional reviewer command, settings, and attachments.
+1. The API stores a task, or imports it from Jira, or creates one that merges
+   earlier tasks on the same topic: that merge summarizes each absorbed task in
+   the new description, and the absorbed rows become archived sources.
+   Dispatch assembles its prompt, convention files, optional reviewer command,
+   settings, and attachments.
 2. `dispatchTask` asks `WorkerBackend.start` for a session. For a code task,
    omnigent prepares the requested worktree and runs the harness. Review, spec,
    ops, and interview tasks have different completion contracts; they do not all open PRs. Interview rounds are reported as questions and answered together; documentation interviews use a worktree and may produce a PR.

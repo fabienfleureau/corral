@@ -28,3 +28,7 @@ A task the human created with the same label as one archived or failed in the pr
 
 **Probable repeat**
 A new task whose label nearly matches a task already done in the same repo (`repeat_of`): the same symptom is probably back.
+
+**Merge**
+One task that absorbs several tasks opened on one topic and carries what they did in its description (`merged_from`), so the work continues from that state instead of starting over. The absorbed tasks are superseded (`merged_into`) and archived.
+_Avoid_: combine, squash (that is a git operation, not this).

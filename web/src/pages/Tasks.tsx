@@ -5,6 +5,8 @@ import { filterTasks, groupTasks, harnessLabel, sortRepos, lastHarnessSettings, 
 import type { ModelOption } from "../task-page";
 import { api } from "../api";
 import { TaskActionsMenu } from "../TaskHistory";
+import { MergeTasksDialog } from "../MergeTasksDialog";
+import { mergedFromIds, mergeSelectionError } from "../task-merge";
 import { toAttachmentInputs } from "../attachment-input";
 import { PromptAttachments } from "../PromptAttachments";
 import type { DispatchResult, NewTaskInput } from "../api";
@@ -62,6 +64,10 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
   const clearPrefill = useMemo(() => () => setPrefill(null), []);
   /** A daily activity item links here with `#/tasks?task=<id>`. */
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(() => taskFocusFromHash(window.location.hash));
+  /** Merge mode: rows become pickable and a bar offers to merge the picks. */
+  const [mergeMode, setMergeMode] = useState(false);
+  const [mergeIds, setMergeIds] = useState<string[]>([]);
+  const [mergeDialog, setMergeDialog] = useState(false);
   const { pins, togglePin, isPinned } = usePins("corral.taskPins");
 
   // A deep link (#/tasks?prompt=… or #/tasks?review=…) becomes form state, then
@@ -145,6 +151,22 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
 
   const inspectTask = useCallback((taskId: string) => setFocusedTaskId(taskId), []);
 
+  const toggleMergeId = useCallback((taskId: string) => {
+    setMergeIds((prev) => (prev.includes(taskId) ? prev.filter((id) => id !== taskId) : [...prev, taskId]));
+  }, []);
+
+  const exitMerge = useCallback(() => {
+    setMergeMode(false);
+    setMergeIds([]);
+    setMergeDialog(false);
+  }, []);
+
+  const mergeCandidates = useMemo(
+    () => mergeIds.map((id) => tasksById.get(id)).filter((task): task is Task => task !== undefined),
+    [mergeIds, tasksById],
+  );
+  const mergeBlocker = mergeSelectionError(mergeCandidates);
+
   const toggleTaskPin = useCallback((taskId: string) => {
     togglePin({ kind: "task", id: taskId });
   }, [togglePin]);
@@ -222,7 +244,7 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
         {open ? (
           <div className="task-group-body">
             {members.map((task) => (
-              <TaskRow key={task.id} task={task} focused={task.id === focusedTaskId} pinned={isPinned({ kind: "task", id: task.id })} onTogglePin={toggleTaskPin} onInspect={inspectTask} repos={sortedRepos} targets={targets} quotas={quotas} agentOptions={agentOptions} catalog={catalog} modelFacts={modelFacts} providerModels={providerModels} reviewers={reviewers} version={eventVersion} refresh={refresh} parentTitle={task.parent_task_id ? parentLabel(tasks, task.parent_task_id) : null} repeatTitle={task.repeat_of ? repeatLabel(tasks, task.repeat_of) : null} retryTitle={task.retry_of ? repeatLabel(tasks, task.retry_of) : null} />
+              <TaskRow key={task.id} task={task} focused={task.id === focusedTaskId} pinned={isPinned({ kind: "task", id: task.id })} onTogglePin={toggleTaskPin} onInspect={inspectTask} repos={sortedRepos} targets={targets} quotas={quotas} agentOptions={agentOptions} catalog={catalog} modelFacts={modelFacts} providerModels={providerModels} reviewers={reviewers} version={eventVersion} refresh={refresh} parentTitle={task.parent_task_id ? parentLabel(tasks, task.parent_task_id) : null} repeatTitle={task.repeat_of ? repeatLabel(tasks, task.repeat_of) : null} retryTitle={task.retry_of ? repeatLabel(tasks, task.retry_of) : null} mergedIntoTitles={task.merged_into ? repeatLabel(tasks, task.merged_into) : null} mergedFromTitles={mergedFromIds(task).map((id) => repeatLabel(tasks, id))} selectable={mergeMode} selected={mergeIds.includes(task.id)} onToggleSelect={toggleMergeId} />
             ))}
           </div>
         ) : null}
@@ -236,6 +258,14 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
         <div className="page-toolbar">
           <h1 className="page-title">Tasks</h1>
           <div className="toolbar-actions">
+            <button
+              className="btn"
+              aria-pressed={mergeMode}
+              title="Pick several tasks on one topic and continue their work as a single task"
+              onClick={() => (mergeMode ? exitMerge() : setMergeMode(true))}
+            >
+              {mergeMode ? "Cancel merge" : "Merge tasks…"}
+            </button>
             <button className="btn" onClick={() => setShowImport((v) => !v)}>
               {showImport ? "Close import" : "Import from Jira"}
             </button>
@@ -279,7 +309,33 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
             )}
           </div>
         )}
+
+        {mergeMode ? (
+          <div className="merge-bar" role="region" aria-label="Merge tasks">
+            <span className="merge-bar-count">
+              {mergeCandidates.length === 0 ? "Pick two or more tasks on one topic" : `${mergeCandidates.length} selected`}
+            </span>
+            {mergeCandidates.length > 0 && mergeBlocker ? <span className="muted">{mergeBlocker}</span> : null}
+            <span className="merge-bar-actions">
+              {mergeIds.length > 0 ? <button className="btn" onClick={() => setMergeIds([])}>Clear</button> : null}
+              <button className="btn btn-primary" disabled={mergeBlocker !== null} onClick={() => setMergeDialog(true)}>
+                Merge into one task…
+              </button>
+            </span>
+          </div>
+        ) : null}
       </div>
+      {mergeDialog && mergeCandidates.length >= 2 ? (
+        <MergeTasksDialog
+          tasks={mergeCandidates}
+          onClose={() => setMergeDialog(false)}
+          onMerged={(taskId) => {
+            exitMerge();
+            refresh();
+            inspectTask(taskId);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -305,6 +361,11 @@ function TaskRow({
   parentTitle,
   repeatTitle,
   retryTitle,
+  mergedIntoTitles,
+  mergedFromTitles,
+  selectable,
+  selected,
+  onToggleSelect,
 }: {
   task: Task;
   /** Linked from the daily page: highlight this row. */
@@ -318,6 +379,14 @@ function TaskRow({
   repeatTitle: string | null;
   /** Label of the archived or failed task this one retries, or null. */
   retryTitle: string | null;
+  /** Label of the merged task that absorbed this one, or null. */
+  mergedIntoTitles: string | null;
+  /** Labels of the tasks this one absorbed by merging them. */
+  mergedFromTitles: string[];
+  /** Merging: rows can be picked instead of opened. */
+  selectable: boolean;
+  selected: boolean;
+  onToggleSelect: (taskId: string) => void;
   repos: Repo[];
   targets: string[];
   quotas: AgentQuota[];
@@ -436,7 +505,28 @@ function TaskRow({
   const rowLabel = task.title || firstLine(task.prompt) || "Untitled task";
 
   return (
-    <div className={`task-row${focused ? " task-row-focused" : ""}`} data-task-id={task.id} onClick={() => onInspect(task.id)}>
+    <div
+      className={`task-row${focused ? " task-row-focused" : ""}${selected ? " task-row-selected" : ""}`}
+      data-task-id={task.id}
+      onClick={(event) => {
+        if (!selectable) {
+          onInspect(task.id);
+          return;
+        }
+        // Picking is the row's action while merging; its controls keep theirs.
+        if ((event.target as HTMLElement).closest("button, a, input, select, textarea, label")) return;
+        onToggleSelect(task.id);
+      }}
+    >
+      {selectable ? (
+        <input
+          type="checkbox"
+          className="merge-pick"
+          checked={selected}
+          aria-label={`Merge ${rowLabel}`}
+          onChange={() => onToggleSelect(task.id)}
+        />
+      ) : null}
       <div className="task-main">
         <div className="task-title">
           {task.title ? (
@@ -472,6 +562,16 @@ function TaskRow({
           {task.repeat_of && repeatTitle ? (
             <a href={`#/tasks?task=${encodeURIComponent(task.repeat_of)}`} className="badge badge-warn" title="A done task in this repo has a near-identical label: the same problem may be back">
               probable repeat of {repeatTitle}
+            </a>
+          ) : null}
+          {task.merged_into && mergedIntoTitles ? (
+            <a href={`#/tasks?task=${encodeURIComponent(task.merged_into)}`} className="badge badge-mute" title="Merged into another task: its work is summarized in that task's description">
+              merged into {mergedIntoTitles}
+            </a>
+          ) : null}
+          {mergedFromTitles.length > 0 ? (
+            <a href={`#/tasks?task=${encodeURIComponent(task.id)}`} className="badge badge-review" title={`Merged from: ${mergedFromTitles.join(" · ")}`}>
+              merges {mergedFromTitles.length} {mergedFromTitles.length === 1 ? "task" : "tasks"}
             </a>
           ) : null}
           {task.target ? <span className="badge badge-target">{task.target}</span> : null}

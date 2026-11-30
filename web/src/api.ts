@@ -264,6 +264,9 @@ export const api = {
   listTasks: (status?: Task["status"]): Promise<Task[]> =>
     get<Task[]>(`/api/tasks${query({ status })}`),
   createTask: (input: NewTaskInput): Promise<Task> => post<Task>("/api/tasks", input),
+  /** Merge several tasks on one topic into a task that carries their work. */
+  mergeTasks: (input: { ids: string[]; title?: string; prompt?: string; archive_sources?: boolean }): Promise<{ task: Task; merged: string[] }> =>
+    post<{ task: Task; merged: string[] }>("/api/tasks/merge", input),
   getPlanRevisions: (taskId: string): Promise<PlanRevisionsResponse> =>
     get<PlanRevisionsResponse>(`/api/tasks/${taskId}/plan-revisions`),
   requestPlanChanges: (

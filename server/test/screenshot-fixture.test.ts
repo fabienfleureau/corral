@@ -19,6 +19,8 @@ test("screenshot fixture includes representative synthetic task settings", () =>
     assert.ok(tasks.some(t => t.jira_key && t.jira_url), "a Jira-imported task carries its ticket link");
     assert.ok(tasks.some(t => t.repeat_of === "sample-done"), "a task is tagged as a probable repeat of a done one");
     assert.ok(tasks.some(t => t.retry_of === "sample-archived"), "a task retries an archived one");
+    assert.ok(tasks.some(t => t.merged_into === "sample-merged"), "a merged source points at the task that absorbed it");
+    assert.ok(tasks.some(t => t.id === "sample-merged" && (t.merged_from ?? "").includes("sample-merge-a")), "the merged task lists what it absorbed");
     assert.ok(db.listItems({ status: "open" }).some(i => i.task_id === "sample-running"), "an open item from that task");
     const stopped = db.listItems({ status: "open" }).find(i => i.id === "sample-stopped-question");
     assert.ok(stopped && stopped.structured === 0 && stopped.body.includes("**Evidence checks out**"), "an auto-captured item carries Markdown for the inbox screenshots");

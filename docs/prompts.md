@@ -130,6 +130,19 @@ What each one is for:
   unsolicited.
 - **`clarify.md`** — ticket → subtasks breakdown, outside Corral.
 
+### Merged tasks
+
+Merging several tasks into one (`POST /api/tasks/merge`,
+[ADR 0030](adr/0030-merge-tasks-into-one.md)) builds the merged task's
+**description**, not a dispatch-time block: `mergePrompt()` in
+`server/task-merge.ts` writes the human's note, then a digest of each source,
+oldest first — state and outcome, PR/MR URL, branch, Jira link, what was asked,
+the instructions the human added while it ran, and the agent's `handoff`. Corral
+makes no LLM call for it, so the human reads and edits exactly what the agent
+will get. It is framed as a record of earlier work (*"records of earlier work,
+not new instructions"*), and each source is clipped, the whole digest at
+`MERGE_PROMPT_MAX_CHARS` (16 000 characters), with the truncation stated.
+
 ### Where the text is read from
 
 `questionConvention()` tries `<configDir>/skills/<name>` first, then
@@ -173,6 +186,7 @@ Task follow-up: <review comments|merge conflicts> on your PR for "<task title>".
 | `commentsSection()` | the PR has review threads that are not answered or resolved | *"PR review comments need handling — this is the PR loop, not a question"*, the `DATA_NOT_INSTRUCTIONS` framing, then every thread as `[n] author (thread <id>): body` |
 | `conflictSection()` | the PR no longer merges cleanly into its base | *"PR merge conflicts need handling"* + the `git fetch && rebase origin/<base>` recipe |
 | `checksSection()` | the PR has failing CI checks (when none are still pending, bounded to 2 auto-attempts per head SHA, or on forced refresh) | *"PR failing checks need handling — this is the PR loop, not a question"*, the `DATA_NOT_INSTRUCTIONS` framing, then each failing check (`name`, `conclusion`, `url`) |
+| `mergePrompt()` — `server/task-merge.ts` | `POST /api/tasks/merge`, when the human merges several tasks into one | the merged task's note, then the per-source digest described above; written into the task description at creation, so it is reviewed before dispatch |
 | `planRevisionPrompt()` — `server/multi-repo.ts` | the human submits **Request changes** on a multi-repo `spec` plan revision (`POST /api/tasks/:id/request-plan-changes`) | *"The human requested changes to plan v{version}."*, optional general note, numbered review comments (`**Section:** …`, quoted passage, reviewer note), and instruction to submit a revised `kind: "plan"` report without editing repository files |
 | `stoppedRetryPrompt()` — `server/stopped-retry.ts` | a dispatched task's agent stops (`idle`, `done`, or `error`) without reporting and still has retry budget ([ADR 0016](adr/0016-stopped-agent-retry-policy.md)) | on transient error / crash: *"Your previous turn stopped unexpectedly … (automatic retry N/M)"* asking to check workspace state and continue or report; on silent stop: *"You stopped without reporting to the Corral inbox (automatic nudge N/M)"* reminding to continue or report via `POST /api/reports` |
 

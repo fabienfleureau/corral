@@ -27,6 +27,8 @@ export const screenshotFavorites: Favorite[] = [
 export function seedScreenshotData(db: Db): void {
   const rows: (Pick<Task, "id" | "title" | "status" | "target" | "model" | "reasoning" | "review"> & Partial<Pick<Task, "jira_key" | "jira_url" | "branch" | "pr_url" | "repeat_of" | "retry_of">>)[] = [
     { id: "sample-open", title: "Improve search results", status: "open", target: "codex", model: "gpt-5.4", reasoning: "high" },
+    // A second task on the same topic: the two are what the merge form is for.
+    { id: "sample-open-2", title: "Improve search ranking", status: "open", target: "claude", model: null, reasoning: null },
     { id: "sample-running", title: "Add keyboard navigation", status: "dispatched", target: "claude", model: null, reasoning: null, review: "cubic review --base main --json", jira_key: "EX-1234", jira_url: "https://jira.example.com/browse/EX-1234" },
     { id: "sample-done", title: "Update project documentation", status: "done", target: "codex", model: null, reasoning: null },
     // The task behind the "PR needs work" inbox item: the PR loop's escape
@@ -61,6 +63,33 @@ export function seedScreenshotData(db: Db): void {
   db.updateTask("sample-review", { review_outcome: "skipped" }, false);
   // How the done task ended: the task row shows it next to the status.
   db.updateTask("sample-done", { outcome: "merged" }, false);
+  // A topic the human merged into one task: the two sources keep their trail as
+  // archived rows, and the merged task shows what it absorbed.
+  const mergeSources = [
+    { id: "sample-merge-a", title: "Search: try ripgrep", offset: 16 },
+    { id: "sample-merge-b", title: "Search: skip ignored paths", offset: 15 },
+  ];
+  for (const source of mergeSources) {
+    db.insertTask({
+      id: source.id, title: source.title, prompt: source.title, kind: "code",
+      repo_path: "/sample/example-project", target: "claude", target_state: "confirmed",
+      base_branch: "main", branch: null, worktree_path: null, assignee: null,
+      jira_key: null, jira_url: null, jira_parent_key: null, pr_url: null, pr_meta: null,
+      status: "archived", terminal_address: null, exit_code: null,
+      created_ms: now - source.offset * 60_000, updated_ms: now - source.offset * 60_000,
+    });
+    db.updateTask(source.id, { merged_into: "sample-merged" }, false);
+  }
+  db.insertTask({
+    id: "sample-merged", title: "Search rework: ripgrep, ignore rules", kind: "code",
+    prompt: "One PR that lands the search rework: ripgrep, then the ignore rules.",
+    repo_path: "/sample/example-project", target: "claude", target_state: "confirmed",
+    base_branch: "main", branch: null, worktree_path: null, assignee: null,
+    jira_key: null, jira_url: null, jira_parent_key: null, pr_url: null, pr_meta: null,
+    status: "open", terminal_address: null, exit_code: null,
+    merged_from: JSON.stringify(mergeSources.map((source) => source.id)),
+    created_ms: now - 14 * 60_000, updated_ms: now - 14 * 60_000,
+  });
 
   db.insertSessionCleanupRun({
     id: "sample-cleanup-1",

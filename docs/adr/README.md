@@ -38,6 +38,7 @@ They are required when a change makes or revisits such a decision.
 | [0027](0027-mcp-inbox-triage-tools.md) | Proposed | MCP exposes inbox triage inspection and soft triage actions |
 | [0028](0028-focused-task-actions.md) | Proposed | Task actions sit in an overflow menu; new tasks start from a task description |
 | [0029](0029-inbox-focus-view.md) | Proposed | Opt-in inbox focus view: one item at a time, resuming the human's saved decision and next step |
+| [0030](0030-merge-tasks-into-one.md) | Proposed | Merging several tasks into one new task that carries their work |
 
 Records 0001 and 0002 predate this index and retain their original concise text.
 Their status here reflects the repository's existing product rules.
