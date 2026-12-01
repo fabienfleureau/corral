@@ -381,8 +381,8 @@ export const api = {
   getUsage: (range: UsageRange, refresh = false): Promise<UsageReport> =>
     get<UsageReport>(`/api/usage?range=${range}${refresh ? "&refresh=1" : ""}`),
 
-  getUsageQuota: (refresh = false): Promise<{ quota: AgentQuota[]; fetched_ms: number }> =>
-    get<{ quota: AgentQuota[]; fetched_ms: number }>(`/api/usage/quota${refresh ? "?refresh=1" : ""}`),
+  getUsageQuota: (refresh = false): Promise<{ quota: AgentQuota[]; fetched_ms: number; scanning: boolean }> =>
+    get<{ quota: AgentQuota[]; fetched_ms: number; scanning: boolean }>(`/api/usage/quota${refresh ? "?refresh=1" : ""}`),
 
   getRateLimits: (refresh = false): Promise<{ limits: PlatformRateLimit[]; fetched_ms: number }> =>
     get<{ limits: PlatformRateLimit[]; fetched_ms: number }>(`/api/rate-limits${refresh ? "?refresh=1" : ""}`),

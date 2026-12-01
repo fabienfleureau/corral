@@ -175,14 +175,23 @@ export function App() {
     };
   }, [eventVersion]);
 
-  // Sidebar quota rings: load on mount and refresh gently while visible.
+  // Sidebar quota rings: load on mount and refresh gently while visible. The
+  // server answers from the logs indexed so far and scans in the background, so
+  // a card that needs the first scan fills on a quick follow-up poll.
   useEffect(() => {
     let cancelled = false;
+    let followUp: ReturnType<typeof setTimeout> | null = null;
+    let followUps = 0;
     const load = () => {
       api
         .getUsageQuota()
         .then((res) => {
-          if (!cancelled) setQuotas(res.quota);
+          if (cancelled) return;
+          setQuotas(res.quota);
+          if (res.scanning && followUps < 5) {
+            followUps++;
+            followUp = setTimeout(load, 2_500);
+          }
         })
         .catch(() => {
           /* non-fatal: keep last known snapshot */
@@ -194,6 +203,7 @@ export function App() {
     }, 120_000);
     return () => {
       cancelled = true;
+      if (followUp) clearTimeout(followUp);
       clearInterval(timer);
     };
   }, []);

@@ -2,7 +2,7 @@
 // Google quota comes from Antigravity's local language server.
 // Range and metric live in the URL (#/usage?range=30d&metric=tokens).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { AgentQuota, PlatformRateLimit, RateLimitWindow, UsageAgent, UsageRange, UsageReport, UsageTotals } from "../types";
 import { errText, formatTs, timeAgo, tokens, usd } from "../util";
@@ -303,19 +303,24 @@ export function UsagePage() {
   const [quotaLoading, setQuotaLoading] = useState(true);
   const [quotaError, setQuotaError] = useState<string | null>(null);
   const [quotaReload, setQuotaReload] = useState(0);
+  // Only the Refresh button forces the external quota calls; a follow-up poll
+  // (the scan landed) must not.
+  const forceQuota = useRef(false);
 
   // Quota sources are slow and independent of the log scan. Load them on their
-  // own so the cards can render before any of the answers arrive.
+  // own so the cards can render before any of the answers arrive. The server
+  // answers without waiting for its log scan, so poll again while `scanning`.
   useEffect(() => {
     let cancelled = false;
+    let followUp: ReturnType<typeof setTimeout> | null = null;
     setQuotaLoading(true);
     api
-      .getUsageQuota(quotaReload > 0)
+      .getUsageQuota(forceQuota.current)
       .then((r) => {
-        if (!cancelled) {
-          setQuota(r.quota);
-          setQuotaError(null);
-        }
+        if (cancelled) return;
+        setQuota(r.quota);
+        setQuotaError(null);
+        if (r.scanning) followUp = setTimeout(() => setQuotaReload((n) => n + 1), 2_500);
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -324,10 +329,12 @@ export function UsagePage() {
         }
       })
       .finally(() => {
+        forceQuota.current = false;
         if (!cancelled) setQuotaLoading(false);
       });
     return () => {
       cancelled = true;
+      if (followUp) clearTimeout(followUp);
     };
   }, [quotaReload]);
 
@@ -409,6 +416,7 @@ export function UsagePage() {
             onClick={() => {
               setForce(true);
               setTick((t) => t + 1);
+              forceQuota.current = true;
               setQuotaReload((n) => n + 1);
               setLimitsReload((n) => n + 1);
             }}

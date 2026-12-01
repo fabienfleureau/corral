@@ -2139,10 +2139,15 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
   on("GET", "/api/usage/quota", async (_req, res, { url }) => {
     const scanner = (state.usage ??= new UsageScanner(defaultSources()));
     const refresh = url.searchParams.get("refresh") === "1";
+    // Like the report, quota never waits on the log scan: a cold pass re-reads
+    // hundreds of megabytes of local logs, and the sidebar polls this endpoint
+    // on every page, so awaiting it stalled the whole app for seconds. The cards
+    // answer from the records the last pass indexed; `scanning` asks for a
+    // follow-up poll once the pass has landed.
+    void scanner.refresh(refresh).catch(() => undefined);
     const [go, google] = await Promise.all([
       (state.goQuota ??= new GoQuotaCache()).get(refresh),
       (state.googleQuota ??= new GoogleQuotaCache()).get(refresh),
-      scanner.refresh(refresh).catch(() => undefined),
     ]);
     const now = Date.now();
     const prices = { ...DEFAULT_PRICES, ...(state.cfg.usage?.prices ?? {}) };
@@ -2152,7 +2157,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       prices,
       now,
     );
-    json(res, 200, { quota, fetched_ms: now });
+    json(res, 200, { quota, fetched_ms: now, scanning: scanner.scanning });
   });
 
   on("GET", "/api/config", (_req, res) => {
