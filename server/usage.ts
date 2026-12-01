@@ -900,6 +900,16 @@ export function codexQuota(rl: CodexRateLimits | null, now = Date.now()): AgentQ
 export type UsageRange = "24h" | "7d" | "30d" | "all";
 export const USAGE_RANGES: UsageRange[] = ["24h", "7d", "30d", "all"];
 
+const RANGE_SPAN_MS: Record<UsageRange, number | null> = {
+  "24h": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000, all: null,
+};
+
+/** Start of a range, or null for "all time". */
+export function usageSince(range: UsageRange, now = Date.now()): number | null {
+  const span = RANGE_SPAN_MS[range];
+  return span === null ? null : now - span;
+}
+
 export interface UsageTotals {
   calls: number;
   input: number;
@@ -1024,9 +1034,7 @@ export function buildReport(input: {
   now?: number;
 }): UsageReport {
   const now = input.now ?? Date.now();
-  const spans: Record<UsageRange, number | null> = { "24h": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000, all: null };
-  const span = spans[input.range];
-  const since = span === null ? null : now - span;
+  const since = usageSince(input.range, now);
   const bucket = input.range === "24h" ? "hour" : "day";
 
   const totals = emptyTotals();

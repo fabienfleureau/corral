@@ -25,7 +25,7 @@ const favorites: Favorite[] = [
   { name: "Home", harness: "codex", agent: "", model: "", reasoning: "", context: "personal", review: "" },
 ];
 const deps: EpicAgentDeps = { favorites: () => favorites, repos: () => [work, home] };
-const agentSettings = { favorite: "Careful", repoPath: work.path, intervalHours: 0 as const, context: "", escalation: "blockers_only" as const };
+const agentSettings = { favorite: "Careful", repoPath: work.path, intervalHours: 0 as const, context: "", escalation: "blockers_only" as const, maxConcurrentTasks: 2 };
 
 after(() => rmSync(workspace, { recursive: true, force: true }));
 
@@ -722,5 +722,72 @@ test("epic agent task lifecycle: create, launch with saved agent, move task & Ji
     server.close();
     db.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the epic agent stores the concurrency cap, reports slots, and records each cycle for the usage rollup", async () => {
+  const db = new Db(":memory:");
+  try {
+    seedEpic(db);
+    let now = start;
+    const launches: WorkerStart[] = [];
+    let session: WorkerSession | null = null;
+    const worker = {
+      start: async (input: WorkerStart) => {
+        launches.push(input);
+        session = { address: `sess-${launches.length}`, name: input.name, status: "working", state: "live" } as WorkerSession;
+        return session;
+      },
+      get: async () => session,
+      list: async () => (session ? [session] : []),
+      lastRunOutcome: async () => ({ kind: "message" as const, text: JSON.stringify(sampleReport) }),
+    };
+    const runner = new EpicAgentRunner(db, worker, deps, () => now);
+
+    // Unconfigured epics and settings written before the cap existed read the default.
+    assert.equal(runner.view("epic-1")!.settings.maxConcurrentTasks, 3);
+    db.raw.prepare("INSERT INTO epic_agents (epic_id, settings) VALUES (?, ?)").run(
+      "epic-1", JSON.stringify({ repoPath: work.path, favorite: "Careful", intervalHours: 0, context: "" }),
+    );
+    assert.equal(runner.view("epic-1")!.settings.maxConcurrentTasks, 3);
+    assert.throws(() => runner.configure("epic-1", { ...agentSettings, maxConcurrentTasks: 0 }), /between 1 and 10/);
+
+    runner.configure("epic-1", { ...agentSettings, maxConcurrentTasks: 1 });
+    assert.equal(runner.view("epic-1")!.settings.maxConcurrentTasks, 1);
+    assert.equal(runner.limits().get("epic-1"), 1);
+
+    // One dispatched epic task fills the only slot.
+    db.insertTask({
+      id: "slot-task", title: "EX-101 Fill the slot", prompt: "work", kind: "code", repo_path: work.path,
+      target: "claude", target_state: "confirmed", agent: null, model: null, reasoning: null, review: null,
+      base_branch: null, branch: null, worktree_path: null, assignee: null, jira_key: "EX-101", jira_url: null,
+      jira_parent_key: null, jira_status: null, pr_url: null, pr_meta: null, status: "dispatched",
+      terminal_address: null, exit_code: null, created_ms: start, updated_ms: start, epic_id: "epic-1",
+    });
+    const capped = runner.view("epic-1")!;
+    assert.equal(capped.concurrency.at_limit, true);
+    assert.deepEqual(capped.concurrency.running_tasks.map((t) => t.jira_key), ["EX-101"]);
+
+    // The cycle is recorded as an open window and told the cap it must respect.
+    runner.runNow("epic-1");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(launches.length, 1);
+    assert.match(launches[0].prompt, /At most 1 of this epic's tasks may run at once \(1 running now\)/);
+    assert.match(launches[0].prompt, /epic_concurrency_cap/);
+    assert.match(launches[0].prompt, /coordinator favorite/i);
+    assert.match(launches[0].prompt, /Task favorite/);
+    const openCycles = db.listEpicAgentCycles("epic-1");
+    assert.equal(openCycles.length, 1);
+    assert.equal(openCycles[0].started_ms, start);
+    assert.equal(openCycles[0].finished_ms, null, "a running cycle keeps its window open");
+
+    session = { ...session!, status: "done" };
+    now += 60_000;
+    await runner.tick();
+    const closed = db.listEpicAgentCycles("epic-1");
+    assert.equal(closed.length, 1);
+    assert.equal(closed[0].finished_ms, now, "the collected cycle closes its usage window");
+  } finally {
+    db.close();
   }
 });

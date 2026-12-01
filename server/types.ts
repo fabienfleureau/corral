@@ -134,6 +134,14 @@ export interface EpicLink {
   blocked_by_key: string;
 }
 
+/** One autonomous epic agent cycle, kept for its usage window (ADR 0036). */
+export interface EpicAgentCycle {
+  id: string;
+  epic_id: string;
+  started_ms: number;
+  finished_ms: number | null;
+}
+
 /** A Jira child ticket of an epic, synced as reference data without creating a Corral task. */
 export interface EpicTicket {
   epic_id: string;

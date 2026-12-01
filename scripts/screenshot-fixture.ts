@@ -12,6 +12,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+/** Worktree of the seeded epic's dispatched task: the epic rollup's task spend. */
+export const SCREENSHOT_EPIC_WORKTREE = "/sample/worktrees/ex-102";
+
 /** Written by scripts/capture-screenshot.sh so the Markdown-path link has a file. */
 export const SCREENSHOT_MARKDOWN_PATH = "/tmp/corral-screenshot-plan.md";
 
@@ -299,16 +302,16 @@ export function seedKpis(db: Db, now: number): void {
 export function seedEpic(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
   db.insertEpic({ id: "sample-epic", jira_key: "EX-100", title: "Widget sizes across the platform", description: "Design v1", error: null,
     favorite_name: "Careful review", repo_path: "/sample/example-project", synced_ms: now, created_ms: now - 86_400_000 });
-  const rows: { key: string; title: string; status: Task["status"]; repo: string; branch?: string; pr?: string; jiraStatus?: string }[] = [
+  const rows: { key: string; title: string; status: Task["status"]; repo: string; branch?: string; pr?: string; jiraStatus?: string; worktree?: string }[] = [
     { key: "EX-101", title: "Add a size field to the widget API", status: "done", repo: "/sample/example-project", branch: "feat/widget-size-api", pr: "https://gitlab.com/example/platform/-/merge_requests/31" },
-    { key: "EX-102", title: "Store widget sizes", status: "dispatched", repo: "/sample/example-project", branch: "feat/widget-size-store", pr: "https://gitlab.com/example/platform/-/merge_requests/32" },
+    { key: "EX-102", title: "Store widget sizes", status: "dispatched", repo: "/sample/example-project", branch: "feat/widget-size-store", pr: "https://gitlab.com/example/platform/-/merge_requests/32", worktree: SCREENSHOT_EPIC_WORKTREE },
     { key: "EX-103", title: "Show the size in the console", status: "open", repo: "/sample/side-project" },
     { key: "EX-104", title: "Document widget sizes", status: "open", repo: "/sample/example-project" },
     { key: "EX-105", title: "Keep legacy size labels in sync", status: "open", repo: "/sample/example-project", jiraStatus: "Killed" },
   ];
   rows.forEach((r, i) => db.insertTask({
     id: `sample-epic-${r.key}`, title: `${r.key} ${r.title}`, prompt: r.title, repo_path: r.repo, target: "claude", target_state: "confirmed",
-    base_branch: null, branch: r.branch ?? null, worktree_path: null, assignee: null, jira_key: r.key, jira_url: `https://jira.example.com/browse/${r.key}`,
+    base_branch: null, branch: r.branch ?? null, worktree_path: r.worktree ?? null, assignee: null, jira_key: r.key, jira_url: `https://jira.example.com/browse/${r.key}`,
     jira_parent_key: "EX-100", jira_status: r.jiraStatus ?? null, pr_url: r.pr ?? null, pr_meta: null, status: r.status, terminal_address: null, exit_code: null,
     created_ms: now - (10 - i) * 60_000, updated_ms: now - (10 - i) * 60_000, epic_id: "sample-epic",
   }));
@@ -377,6 +380,8 @@ export function seedEpic(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
     intervalHours: 24,
     context: "Use millimetres everywhere; keep legacy size labels read-only during migration.",
     escalation: "blockers_only",
+    // One running task fills the cap: the Epic page shows the queue instead of a launch.
+    maxConcurrentTasks: 1,
   };
   const agentReport = {
     summary: "Implemented the widget storage layer and verified the API + storage flow end-to-end.\n\n- **2 of 4** discovered steps are complete\n- Waiting on a clarification before updating the console form",
@@ -446,6 +451,17 @@ export function seedEpic(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
     created_ms: now, updated_ms: now, resolved_ms: null, snooze_until_ms: null,
   };
   db.insertItem(escalationItem);
+  // Coordinator cycle windows over the synthetic usage logs, which are written
+  // relative to the real clock (seedScreenshotUsage), so the Epic and Usage
+  // pages show cycle spend next to child task spend.
+  for (const hoursAgo of [24, 72]) {
+    db.insertEpicAgentCycle({
+      id: `sample-epic-cycle-${hoursAgo}`,
+      epic_id: "sample-epic",
+      started_ms: Date.now() - hoursAgo * 3_600_000 - 1_800_000,
+      finished_ms: Date.now() - hoursAgo * 3_600_000 + 1_800_000,
+    });
+  }
 }
 
 export function seedMultiRepo(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
@@ -825,6 +841,20 @@ export function seedScreenshotUsage(home: string): void {
         }));
       }
     }
+  }
+  // A child task of the seeded epic runs in its own worktree: exact rollup spend.
+  for (let call = 0; call < 3; call++) {
+    lines.push(JSON.stringify({
+      type: "assistant",
+      requestId: `fixture-epic-task-${call}`,
+      cwd: SCREENSHOT_EPIC_WORKTREE,
+      timestamp: new Date(now - 2 * 86_400_000 - call * 3_600_000).toISOString(),
+      message: {
+        id: `msg-epic-task-${call}`,
+        model: "claude-opus-5-5",
+        usage: { input_tokens: 4_000 + call * 500, output_tokens: 6_000, cache_read_input_tokens: 9_000 },
+      },
+    }));
   }
   writeFileSync(join(dir, "usage.jsonl"), lines.join("\n") + "\n");
 
