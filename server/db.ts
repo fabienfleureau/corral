@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { StatementSync } from "node:sqlite";
-import type { DailyActivity, Epic, EpicAmendment, EpicDesign, EpicLink, EpicTicket, Item, ItemKind, ItemStatus, MetricEvent, PlanReview, PlanReviewComment, PlanRevision, PlanSubtask, Repo, Task, TaskAttachment, TaskStatus, TrackedTerminal } from "./types.ts";
+import type { DailyActivity, Epic, EpicAgentCycle, EpicAmendment, EpicDesign, EpicLink, EpicTicket, Item, ItemKind, ItemStatus, MetricEvent, PlanReview, PlanReviewComment, PlanRevision, PlanSubtask, Repo, Task, TaskAttachment, TaskStatus, TrackedTerminal } from "./types.ts";
 import type { SessionCleanupReport } from "../shared/session-cleanup.ts";
 import { logTaskChanges, TRACKED_TASK_FIELDS, type TaskEvent } from "./task-events.ts";
 
@@ -45,7 +45,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   terminal_address TEXT,
   exit_code INTEGER,
   created_ms INTEGER NOT NULL,
-  updated_ms INTEGER NOT NULL
+  updated_ms INTEGER NOT NULL,
+  reminder_until_ms INTEGER,
+  reminder_note TEXT,
+  reminder_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_jira_parent ON tasks(jira_parent_key);
@@ -72,7 +75,10 @@ CREATE TABLE IF NOT EXISTS items (
   triage TEXT,
   snooze_count INTEGER NOT NULL DEFAULT 0,
   decision TEXT,
-  next_step TEXT
+  next_step TEXT,
+  reminder_until_ms INTEGER,
+  reminder_note TEXT,
+  reminder_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
 CREATE INDEX IF NOT EXISTS idx_items_task ON items(task_id);
@@ -94,7 +100,9 @@ CREATE TABLE IF NOT EXISTS terminals (
   agent TEXT,
   last_status TEXT,
   last_turn INTEGER NOT NULL DEFAULT 0,
-  updated_ms INTEGER NOT NULL
+  updated_ms INTEGER NOT NULL,
+  paused_reason TEXT,
+  paused_until_ms INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS metrics_events (
@@ -281,6 +289,12 @@ export class Db {
       value REAL NOT NULL, sources TEXT NOT NULL, recorded_ms INTEGER NOT NULL,
       PRIMARY KEY (kpi_id, from_day, to_day)
     )`);
+    // One row per epic agent cycle: its time window is how the Usage page
+    // estimates the coordinator's own spend (usage logs carry no session id).
+    this.raw.exec(`CREATE TABLE IF NOT EXISTS epic_agent_cycles (
+      id TEXT PRIMARY KEY, epic_id TEXT NOT NULL, started_ms INTEGER NOT NULL, finished_ms INTEGER
+    )`);
+    this.raw.exec(`CREATE INDEX IF NOT EXISTS idx_epic_agent_cycles_epic ON epic_agent_cycles(epic_id, started_ms)`);
     // Start the history from the last measurement kept before it existed.
     this.raw.exec(`INSERT OR IGNORE INTO kpi_measurements (kpi_id, from_day, to_day, value, sources, recorded_ms)
       SELECT id, json_extract(last_measurement, '$.from'), json_extract(last_measurement, '$.to'), json_extract(last_measurement, '$.value'),
@@ -303,6 +317,17 @@ export class Db {
     }
     if (!names.has("decision")) this.raw.exec(`ALTER TABLE items ADD COLUMN decision TEXT`);
     if (!names.has("next_step")) this.raw.exec(`ALTER TABLE items ADD COLUMN next_step TEXT`);
+    if (!names.has("reminder_until_ms")) this.raw.exec(`ALTER TABLE items ADD COLUMN reminder_until_ms INTEGER`);
+    if (!names.has("reminder_note")) this.raw.exec(`ALTER TABLE items ADD COLUMN reminder_note TEXT`);
+    if (!names.has("reminder_count")) {
+      this.raw.exec(`ALTER TABLE items ADD COLUMN reminder_count INTEGER NOT NULL DEFAULT 0`);
+      // Deliberate reminders before the column existed are in the metrics log.
+      this.raw.exec(`UPDATE items SET reminder_count = (SELECT COUNT(*) FROM metrics_events WHERE name = 'item.reminded' AND ref = items.id)`);
+    }
+
+    const agentCols = new Set((this.raw.prepare("PRAGMA table_info(epic_agents)").all() as { name: string }[]).map((c) => c.name));
+    // A human answer to an inbox escalation, kept until a cycle can consume it.
+    if (!agentCols.has("pending_instruction")) this.raw.exec(`ALTER TABLE epic_agents ADD COLUMN pending_instruction TEXT`);
 
     const taskCols = this.raw.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
     const taskNames = new Set(taskCols.map((c) => c.name));
@@ -330,12 +355,25 @@ export class Db {
     if (!taskNames.has("outcome")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN outcome TEXT`);
     if (!taskNames.has("merged_from")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN merged_from TEXT`);
     if (!taskNames.has("merged_into")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN merged_into TEXT`);
+    if (!taskNames.has("reminder_until_ms")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN reminder_until_ms INTEGER`);
+    if (!taskNames.has("reminder_note")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN reminder_note TEXT`);
+    if (!taskNames.has("reminder_count")) {
+      this.raw.exec(`ALTER TABLE tasks ADD COLUMN reminder_count INTEGER NOT NULL DEFAULT 0`);
+      this.raw.exec(`UPDATE tasks SET reminder_count = (SELECT COUNT(*) FROM metrics_events WHERE name = 'task.reminded' AND ref = tasks.id)`);
+    }
+    if (!taskNames.has("forked_from")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN forked_from TEXT`);
+    if (!taskNames.has("tangent_of")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN tangent_of TEXT`);
     const epicCols = this.raw.prepare("PRAGMA table_info(epics)").all() as { name: string }[];
     if (!epicCols.some((c) => c.name === "design_block_hash")) this.raw.exec(`ALTER TABLE epics ADD COLUMN design_block_hash TEXT`);
     if (!epicCols.some((c) => c.name === "favorite_name")) this.raw.exec(`ALTER TABLE epics ADD COLUMN favorite_name TEXT`);
     if (!epicCols.some((c) => c.name === "repo_path")) this.raw.exec(`ALTER TABLE epics ADD COLUMN repo_path TEXT NOT NULL DEFAULT ''`);
     const repoCols = this.raw.prepare("PRAGMA table_info(repos)").all() as { name: string }[];
     if (!repoCols.some((c) => c.name === "context")) this.raw.exec(`ALTER TABLE repos ADD COLUMN context TEXT`);
+    // Quota pause (ADR 0035): a parked session says why and until when, so the
+    // inbox shows "paused" instead of "agent stopped" and a restart resumes it.
+    const terminalCols = this.raw.prepare("PRAGMA table_info(terminals)").all() as { name: string }[];
+    if (!terminalCols.some((c) => c.name === "paused_reason")) this.raw.exec(`ALTER TABLE terminals ADD COLUMN paused_reason TEXT`);
+    if (!terminalCols.some((c) => c.name === "paused_until_ms")) this.raw.exec(`ALTER TABLE terminals ADD COLUMN paused_until_ms INTEGER`);
     // Indexes covering hot queries and migrated columns (e.g. tasks.epic_id).
     this.raw.exec(`
       CREATE INDEX IF NOT EXISTS idx_tasks_jira_key ON tasks(jira_key);
@@ -405,14 +443,14 @@ export class Db {
       `INSERT INTO tasks (id, title, prompt, repo_path, target, target_state, base_branch, branch,
         worktree_path, assignee, jira_key, jira_url, jira_parent_key, jira_status, pr_url, pr_meta, handoff, status, terminal_address,
         exit_code, created_ms, updated_ms, model, reasoning, agent, kind, review, parent_task_id, spec, epic_id, repeat_of, retry_of,
-        merged_from)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        merged_from, forked_from, tangent_of)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       t.id, t.title, t.prompt, t.repo_path, t.target, t.target_state, t.base_branch, t.branch,
       t.worktree_path, t.assignee, t.jira_key, t.jira_url, t.jira_parent_key, t.jira_status ?? null, t.pr_url, t.pr_meta ?? null,
       t.handoff ?? null, t.status, t.terminal_address, t.exit_code, t.created_ms, t.updated_ms, t.model ?? null, t.reasoning ?? null, t.agent ?? null,
       t.kind ?? "code", t.review ?? null, t.parent_task_id ?? null, t.spec ?? null, t.epic_id ?? null, t.repeat_of ?? null, t.retry_of ?? null,
-      t.merged_from ?? null,
+      t.merged_from ?? null, t.forked_from ?? null, t.tangent_of ?? null,
     );
   }
 
@@ -594,7 +632,10 @@ export class Db {
       const launchItems = this.stmt(
         `SELECT DISTINCT i.id FROM items i JOIN tasks t ON t.id = i.task_id WHERE t.epic_id = ? AND i.kind = 'launch' AND i.status = 'open'`,
       ).all(id) as unknown as { id: string }[];
-      const archivedItemIds = [...new Set([...amendmentItems, ...launchItems].map((r) => r.id))];
+      const escalationItems = this.stmt(
+        `SELECT id FROM items WHERE kind = 'escalation' AND source_ref = ? AND status = 'open'`,
+      ).all(`epic-agent:${id}`) as unknown as { id: string }[];
+      const archivedItemIds = [...new Set([...amendmentItems, ...launchItems, ...escalationItems].map((r) => r.id))];
       const now = Date.now();
       for (const itemId of archivedItemIds) {
         this.stmt(`UPDATE items SET status = 'archived', resolved_ms = ?, updated_ms = ? WHERE id = ?`).run(now, now, itemId);
@@ -610,6 +651,7 @@ export class Db {
       this.stmt(`DELETE FROM epic_designs WHERE epic_id = ?`).run(id);
       this.stmt(`DELETE FROM epic_amendments WHERE epic_id = ?`).run(id);
       this.stmt(`DELETE FROM epic_agents WHERE epic_id = ?`).run(id);
+      this.stmt(`DELETE FROM epic_agent_cycles WHERE epic_id = ?`).run(id);
       this.stmt(`DELETE FROM epics WHERE id = ?`).run(id);
 
       this.raw.exec("COMMIT");
@@ -618,6 +660,30 @@ export class Db {
       this.raw.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  // ---- epic agent cycles ----
+
+  insertEpicAgentCycle(cycle: EpicAgentCycle): void {
+    this.stmt(`INSERT INTO epic_agent_cycles (id, epic_id, started_ms, finished_ms) VALUES (?, ?, ?, ?)`)
+      .run(cycle.id, cycle.epic_id, cycle.started_ms, cycle.finished_ms ?? null);
+  }
+
+  finishEpicAgentCycle(id: string, finishedMs: number): void {
+    this.stmt(`UPDATE epic_agent_cycles SET finished_ms = ? WHERE id = ?`).run(finishedMs, id);
+  }
+
+  /** Close the cycle an epic's last run left open (only one runs at a time). */
+  closeEpicAgentCycles(epicId: string, finishedMs: number): void {
+    this.stmt(`UPDATE epic_agent_cycles SET finished_ms = ? WHERE epic_id = ? AND finished_ms IS NULL`).run(finishedMs, epicId);
+  }
+
+  listEpicAgentCycles(epicId?: string): EpicAgentCycle[] {
+    const exists = this.stmt(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'epic_agent_cycles'`).get();
+    if (!exists) return [];
+    return (epicId
+      ? this.stmt(`SELECT * FROM epic_agent_cycles WHERE epic_id = ? ORDER BY started_ms`).all(epicId)
+      : this.stmt(`SELECT * FROM epic_agent_cycles ORDER BY started_ms`).all()) as unknown as EpicAgentCycle[];
   }
 
   listEpicTasks(epicId: string): Task[] {
@@ -763,12 +829,13 @@ export class Db {
   insertItem(i: Item): void {
     this.stmt(
       `INSERT INTO items (id, kind, status, title, summary, body, context, options, ready, handling, source_ref, task_id, structured,
-        created_ms, updated_ms, resolved_ms, snooze_until_ms, elicitation, triage, decision, next_step)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        created_ms, updated_ms, resolved_ms, snooze_until_ms, elicitation, triage, decision, next_step,
+        reminder_until_ms, reminder_note, reminder_count)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       i.id, i.kind, i.status, i.title, i.summary, i.body, i.context, i.options, i.ready, i.handling ?? 0, i.source_ref, i.task_id,
       i.structured, i.created_ms, i.updated_ms, i.resolved_ms, i.snooze_until_ms, i.elicitation ?? null, i.triage ?? null,
-      i.decision ?? null, i.next_step ?? null,
+      i.decision ?? null, i.next_step ?? null, i.reminder_until_ms ?? null, i.reminder_note ?? null, i.reminder_count ?? 0,
     );
   }
 
@@ -782,7 +849,39 @@ export class Db {
 
   /** Snooze an item and count it, so repeated snoozes can be flagged. */
   snoozeItem(id: string, untilMs: number): void {
-    this.stmt(`UPDATE items SET snooze_until_ms = ?, snooze_count = snooze_count + 1, updated_ms = ? WHERE id = ?`).run(untilMs, Date.now(), id);
+    this.stmt(`UPDATE items SET snooze_until_ms = ?, reminder_until_ms = NULL, reminder_note = NULL, snooze_count = snooze_count + 1, updated_ms = ? WHERE id = ?`).run(untilMs, Date.now(), id);
+  }
+
+  /** Set or clear a deliberate reminder. It hides the item like a snooze but
+   *  counts apart from `snooze_count`, so a wait is not read as procrastination. */
+  remindItem(id: string, untilMs: number | null, note: string | null): void {
+    if (untilMs === null) {
+      this.stmt(`UPDATE items SET reminder_until_ms = NULL, reminder_note = NULL, updated_ms = ? WHERE id = ?`).run(Date.now(), id);
+      return;
+    }
+    this.stmt(`UPDATE items SET reminder_until_ms = ?, reminder_note = ?, snooze_until_ms = NULL, reminder_count = reminder_count + 1, updated_ms = ? WHERE id = ?`)
+      .run(untilMs, note, Date.now(), id);
+  }
+
+  /** Set or clear a deliberate reminder on a task (see `remindItem`). */
+  remindTask(id: string, untilMs: number | null, note: string | null): void {
+    if (untilMs === null) {
+      this.stmt(`UPDATE tasks SET reminder_until_ms = NULL, reminder_note = NULL, updated_ms = ? WHERE id = ?`).run(Date.now(), id);
+      return;
+    }
+    this.stmt(`UPDATE tasks SET reminder_until_ms = ?, reminder_note = ?, reminder_count = reminder_count + 1, updated_ms = ? WHERE id = ?`)
+      .run(untilMs, note, Date.now(), id);
+  }
+
+  /** An open agent wait item for a session or task, if one is parked. */
+  openWaitItemFor(opts: { address?: string | null; taskId?: string | null }): Item | null {
+    const { address, taskId } = opts;
+    const row = (address
+      ? this.stmt(`SELECT * FROM items WHERE source_ref = ? AND kind = 'wait' AND status = 'open' ORDER BY created_ms DESC LIMIT 1`).get(address)
+      : taskId
+        ? this.stmt(`SELECT * FROM items WHERE task_id = ? AND kind = 'wait' AND status = 'open' ORDER BY created_ms DESC LIMIT 1`).get(taskId)
+        : undefined);
+    return (row as unknown as Item) ?? null;
   }
 
   getItem(id: string): Item | null {
@@ -829,6 +928,11 @@ export class Db {
     return (this.stmt(`SELECT * FROM items WHERE task_id = ? AND kind = ? AND status = 'open' ORDER BY created_ms DESC LIMIT 1`).get(taskId, kind) as unknown as Item) ?? null;
   }
 
+  /** The one open item a producer owns by `source_ref` and kind — the dedup key for escalations. */
+  findOpenItemBySource(sourceRef: string, kind: ItemKind): Item | null {
+    return (this.stmt(`SELECT * FROM items WHERE source_ref = ? AND kind = ? AND status = 'open' ORDER BY created_ms DESC LIMIT 1`).get(sourceRef, kind) as unknown as Item) ?? null;
+  }
+
   listOpenItemsForTask(taskId: string, kind: ItemKind): Item[] {
     return this.stmt(`SELECT * FROM items WHERE task_id = ? AND kind = ? AND status = 'open' ORDER BY created_ms DESC`).all(taskId, kind) as unknown as Item[];
   }
@@ -849,12 +953,12 @@ export class Db {
     if (!taskId && !address) return [];
     const byId = new Map<string, Item>();
     if (taskId) {
-      for (const item of this.stmt(`SELECT * FROM items WHERE task_id = ? AND status = 'open' AND snooze_until_ms > ? ORDER BY created_ms DESC`).all(taskId, now) as unknown as Item[]) {
+      for (const item of this.stmt(`SELECT * FROM items WHERE task_id = ? AND status = 'open' AND (snooze_until_ms > ? OR reminder_until_ms > ?) ORDER BY created_ms DESC`).all(taskId, now, now) as unknown as Item[]) {
         byId.set(item.id, item);
       }
     }
     if (address) {
-      for (const item of this.stmt(`SELECT * FROM items WHERE source_ref = ? AND status = 'open' AND snooze_until_ms > ? ORDER BY created_ms DESC`).all(address, now) as unknown as Item[]) {
+      for (const item of this.stmt(`SELECT * FROM items WHERE source_ref = ? AND status = 'open' AND (snooze_until_ms > ? OR reminder_until_ms > ?) ORDER BY created_ms DESC`).all(address, now, now) as unknown as Item[]) {
         byId.set(item.id, item);
       }
     }
@@ -959,6 +1063,16 @@ export class Db {
   getTerminal(address: string): TrackedTerminal | null {
     const row = this.stmt(`SELECT * FROM terminals WHERE address = ?`).get(address);
     return (row as unknown as TrackedTerminal) ?? null;
+  }
+
+  /** Park a stopped session: the reason (`quota`) and when it will be probed again. */
+  setTerminalPause(address: string, reason: string, untilMs: number): void {
+    this.stmt(`UPDATE terminals SET paused_reason = ?, paused_until_ms = ? WHERE address = ?`).run(reason, untilMs, address);
+  }
+
+  /** The session is running again, escalated, or the human took over. */
+  clearTerminalPause(address: string): void {
+    this.stmt(`UPDATE terminals SET paused_reason = NULL, paused_until_ms = NULL WHERE address = ?`).run(address);
   }
 
   listTerminals(): TrackedTerminal[] {

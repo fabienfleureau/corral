@@ -19,6 +19,7 @@ import { logTaskEvent, promptData } from "./task-events.ts";
 import { cleanupFinishedTask, cleanupTerminalWorktrees } from "./worktree-cleanup.ts";
 import { classifyPrTriage, formatTriageSummary, type PrTriage } from "./pr-triage.ts";
 import { claimWarnings, type ClaimId } from "./claim-check.ts";
+import { findRecurrence, formatCheckRecurrence, observeHead, type PrCheckRecurrence, type PrHeadChecks, type PrObservedCheck } from "./pr-ci-recurrence.ts";
 
 export interface PrThread {
   /** Stable id (GraphQL thread id, or GitLab discussion id) for dedupe. */
@@ -34,6 +35,8 @@ export interface PrCheckFailure {
 }
 
 export interface PrInfo {
+  /** Source of the check data; GitLab exposes an aggregate pipeline only. */
+  provider?: "github" | "gitlab";
   url: string;
   title: string;
   state: string; // OPEN | MERGED | CLOSED (upper)
@@ -56,6 +59,8 @@ export interface PrInfo {
   checks: { total: number; failed: number; pending: boolean };
   /** Individual failing checks, when available from the platform. */
   failed_checks?: PrCheckFailure[];
+  /** Every named check observed on this head, when the provider exposes them. */
+  head_checks?: PrObservedCheck[];
   /** Unresolved review threads — the "comments to manage". */
   threads: PrThread[];
   /** Merge time reported by the platform (ms), when merged and known. */
@@ -94,7 +99,12 @@ export function prReviewLabel(pr: PrInfo): "ready for review" | "ready to merge"
   return pr.human_approvals?.length ? "ready to merge" : "ready for review";
 }
 
-export function prItemBody(pr: PrInfo, triage?: PrTriage | null, claims?: readonly string[] | null): string {
+export function prItemBody(
+  pr: PrInfo,
+  triage?: PrTriage | null,
+  recurrence?: PrCheckRecurrence | null,
+  claims?: readonly string[] | null,
+): string {
   const lines: string[] = [];
   const desc = pr.description.trim();
   if (desc) lines.push(desc.slice(0, 2000), "");
@@ -108,6 +118,7 @@ export function prItemBody(pr: PrInfo, triage?: PrTriage | null, claims?: readon
     `| Checks | ${pr.checks.total === 0 ? "none configured" : pr.checks.pending ? "running" : pr.checks.failed > 0 ? `${pr.checks.failed} failing` : "green"} |`,
     `| Mergeable | ${pr.mergeable ? pr.mergeable.toLowerCase() : "unknown"} |`,
     ...(triage ? [`| Review triage | ${formatTriageSummary(triage).replace(/[|\\]/g, "\\$&")} |`] : []),
+    ...(recurrence ? [`| CI recurrence | ${formatCheckRecurrence(recurrence).replace(/[|\\]/g, "\\$&")} |`] : []),
     ...(claims?.length ? [`| Claim vs evidence | ${claims.length} mismatch${claims.length === 1 ? "" : "es"} |`] : []),
     "",
     // A mismatch between what the agent's done report claimed and what the PR
@@ -141,25 +152,40 @@ function platformTime(value: unknown): number | null {
   return Number.isFinite(ms) && ms > 0 ? ms : null;
 }
 
-function summarizeChecks(rollup: unknown[]): { checks: PrInfo["checks"]; failedChecks: PrCheckFailure[] } {
+function summarizeChecks(rollup: unknown[]): { checks: PrInfo["checks"]; failedChecks: PrCheckFailure[]; headChecks: PrObservedCheck[] } {
   let failed = 0;
   let pending = 0;
   const failedChecks: PrCheckFailure[] = [];
+  const headChecks: PrObservedCheck[] = [];
   for (const raw of rollup) {
     const c = raw as Record<string, unknown>;
     const state = String(c.conclusion ?? c.state ?? "").toUpperCase();
     const status = String(c.status ?? "").toUpperCase();
-    if (state === "SUCCESS" || state === "NEUTRAL" || state === "SKIPPED") continue;
-    if (state === "" || state === "PENDING" || state === "EXPECTED" || state === "QUEUED" || status === "IN_PROGRESS" || status === "QUEUED") {
+    const name = (String(c.name ?? c.context ?? "check").trim() || "check").slice(0, 200);
+    const url = typeof c.detailsUrl === "string" ? c.detailsUrl : typeof c.targetUrl === "string" ? c.targetUrl : null;
+    const pass = state === "SUCCESS" || state === "NEUTRAL" || state === "SKIPPED";
+    const unresolved = state === "" || state === "PENDING" || state === "EXPECTED" || state === "QUEUED" || status === "IN_PROGRESS" || status === "QUEUED";
+    // A workflow id keeps two checks with the same name apart. Without one,
+    // the lowercase name is the identity, and duplicate polls are folded in
+    // observeHead().
+    const id = c.id == null ? null : String(c.id);
+    const type = String(c.__typename ?? "");
+    const key = id ? `${type || "check"}:${id}` : `name:${name.toLowerCase()}`;
+    headChecks.push({
+      key,
+      name,
+      state: pass ? "pass" : unresolved ? "pending" : "failure",
+      ...(url ? { url } : {}),
+    });
+    if (pass) continue;
+    if (unresolved) {
       pending++;
     } else {
       failed++;
-      const name = String(c.name ?? c.context ?? "check").trim() || "check";
-      const url = typeof c.detailsUrl === "string" ? c.detailsUrl : typeof c.targetUrl === "string" ? c.targetUrl : null;
-      failedChecks.push({ name: name.slice(0, 200), conclusion: state.toLowerCase(), url });
+      failedChecks.push({ name, conclusion: state.toLowerCase(), url });
     }
   }
-  return { checks: { total: rollup.length, failed, pending: pending > 0 }, failedChecks };
+  return { checks: { total: rollup.length, failed, pending: pending > 0 }, failedChecks, headChecks };
 }
 
 /** GitLab head pipeline status -> checks summary (no pipeline = no checks). */
@@ -237,11 +263,12 @@ async function findPrGitHub(repoPath: string, branch: string): Promise<PrInfo | 
       /* GraphQL unavailable: readiness stays pending (threads_known=false) */
     }
   }
-  const { checks, failedChecks } = summarizeChecks((d.statusCheckRollup as unknown[]) ?? []);
+  const { checks, failedChecks, headChecks } = summarizeChecks((d.statusCheckRollup as unknown[]) ?? []);
   const changedFilePaths = Array.isArray(d.files)
     ? (d.files as { path?: unknown }[]).map((f) => (typeof f?.path === "string" ? f.path : "")).filter(Boolean)
     : undefined;
   return {
+    provider: "github",
     url: String(d.url),
     title: String(d.title),
     state: String(d.state).toUpperCase(),
@@ -258,6 +285,7 @@ async function findPrGitHub(repoPath: string, branch: string): Promise<PrInfo | 
     human_approvals: humanApprovals,
     checks,
     ...(failedChecks.length > 0 ? { failed_checks: failedChecks } : {}),
+    head_checks: headChecks,
     threads,
     threads_known: threadsKnown,
     merged_ms: platformTime(d.mergedAt),
@@ -343,6 +371,7 @@ async function findPrGitLab(repoPath: string, branch: string): Promise<PrInfo | 
     ? [{ name: "GitLab pipeline", conclusion: String(pipelineStatus ?? "failed").toLowerCase(), url: full?.head_pipeline?.web_url ?? null }]
     : [];
   return {
+    provider: "gitlab",
     url: String(mr.web_url ?? ""),
     title: String(mr.title ?? ""),
     state,
@@ -592,6 +621,7 @@ export interface PrSnapshot {
   review_decision: string | null;
   base_ref: string | null;
   triage?: PrTriage;
+  ci_recurrence?: PrCheckRecurrence;
   checked_ms: number;
 }
 
@@ -604,6 +634,12 @@ interface PrMeta {
   checks_pushed?: string;
   /** Count of automatic CI-failure hand-offs for the current head commit SHA. */
   checks_attempts?: { sha: string; count: number } | null;
+  /** Check results seen on distinct head SHAs, oldest first. */
+  check_history?: PrHeadChecks[];
+  /** Current observe-only CI recurrence readout; null when no episode is active. */
+  ci_recurrence?: PrCheckRecurrence | null;
+  /** Episode already logged, so a growing streak does not repeat the alert. */
+  ci_recurrence_logged?: string;
   /** Last observed state; see PrSnapshot. */
   pr?: PrSnapshot;
   /** When the agent reported done while the task stays open for its PR (ADR 0022). */
@@ -683,10 +719,15 @@ function patchMeta(db: Db, taskId: string, patch: PrMeta, touch = true): void {
   if (meta.checks_pushed === "") delete meta.checks_pushed;
   if (meta.checks_attempts === null) delete meta.checks_attempts;
   if (meta.ready_key === "") delete meta.ready_key;
+  if (meta.ci_recurrence === null) {
+    delete meta.ci_recurrence;
+    delete meta.ci_recurrence_logged;
+  }
+  if (Array.isArray(meta.check_history) && meta.check_history.length === 0) delete meta.check_history;
   db.updateTask(taskId, { pr_meta: JSON.stringify(meta) }, touch);
 }
 
-function snapshotPr(pr: PrInfo, ready: boolean, reasons: string[], triage: PrTriage, checkedMs: number): PrSnapshot {
+function snapshotPr(pr: PrInfo, ready: boolean, reasons: string[], triage: PrTriage, recurrence: PrCheckRecurrence | null, checkedMs: number): PrSnapshot {
   return {
     url: pr.url,
     state: pr.state,
@@ -698,6 +739,7 @@ function snapshotPr(pr: PrInfo, ready: boolean, reasons: string[], triage: PrTri
     review_decision: pr.review_decision,
     base_ref: pr.base_ref,
     triage,
+    ...(recurrence ? { ci_recurrence: recurrence } : {}),
     checked_ms: checkedMs,
   };
 }
@@ -818,9 +860,35 @@ export async function syncTaskPr(db: Db, hub: Hub, staleTask: Task, opts: SyncOp
     files: pr.changed_file_paths ?? null,
   });
   const triageJson = JSON.stringify(triage);
+  // Observe only: a named check failing on three distinct observed heads is
+  // shown to the human. It never changes readiness or the agent's retry budget.
+  // GitLab exposes an aggregate pipeline here, so it cannot establish a run.
+  const checkHistory = observeHead(meta.check_history ?? [], pr);
+  const recurrence = !shouldResolve && pr.provider !== "gitlab" && pr.head_sha
+    ? findRecurrence(checkHistory, meta.ci_recurrence ?? null)
+    : null;
+  const metaPatch: PrMeta = {};
+  if (JSON.stringify(meta.check_history ?? []) !== JSON.stringify(checkHistory)) metaPatch.check_history = checkHistory;
+  if (JSON.stringify(meta.ci_recurrence ?? null) !== JSON.stringify(recurrence)) metaPatch.ci_recurrence = recurrence;
+  const alerting = Boolean(recurrence && meta.ci_recurrence_logged !== recurrence.episode);
+  if (alerting && recurrence) metaPatch.ci_recurrence_logged = recurrence.episode;
+  if (Object.keys(metaPatch).length > 0) patchMeta(db, task.id, metaPatch, false);
+  if (alerting && recurrence) {
+    logTaskEvent(db, task.id, "pr", `CI recurrence: ${recurrence.name} failed on ${recurrence.shas.length} heads`, {
+      pr: pr.url,
+      check: recurrence.name,
+      heads: recurrence.shas,
+    });
+    db.recordMetric("pr.check_recurrence", task.id, {
+      pr: pr.url,
+      check: recurrence.name,
+      heads: recurrence.shas.length,
+      episode: recurrence.episode,
+    });
+  }
   // Persist what the gate saw, without bumping updated_ms: this is evidence
   // for the activity digest, not task activity.
-  const snapshot = snapshotPr(pr, ready, reasons, triage, Date.now());
+  const snapshot = snapshotPr(pr, ready, reasons, triage, recurrence, Date.now());
   if (JSON.stringify(meta.pr) !== JSON.stringify(snapshot)) patchMeta(db, task.id, { pr: snapshot }, false);
   const conflicting = !shouldResolve && pr.mergeable === "CONFLICTING";
   // End the episode only on confirmed mergeability or closure: GitHub reports
@@ -928,7 +996,7 @@ export async function syncTaskPr(db: Db, hub: Hub, staleTask: Task, opts: SyncOp
       status: shouldResolve ? doneStatus : "open",
       title,
       summary: ready && !shouldResolve ? readyStatus : reasons.join(", ") || "ready",
-      body: prItemBody(pr, triage, claims),
+      body: prItemBody(pr, triage, recurrence, claims),
       context: "",
       options: null,
       ready: shouldResolve ? 1 : ready ? 1 : 0,
@@ -959,7 +1027,7 @@ export async function syncTaskPr(db: Db, hub: Hub, staleTask: Task, opts: SyncOp
   // Follow respawns so inbox replies reach the current session.
   const address = db.getTask(task.id)?.terminal_address ?? null;
   if (address && existing.source_ref !== address) patch.source_ref = address;
-  const body = prItemBody(pr, triage, claims);
+  const body = prItemBody(pr, triage, recurrence, claims);
   if (existing.body !== body) patch.body = body;
   if (existing.triage !== triageJson) patch.triage = triageJson;
   const summary = ready && !shouldResolve ? readyStatus : reasons.join(", ") || "ready";

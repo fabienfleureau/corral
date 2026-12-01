@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { ApiError, api } from "../api";
 import type { Item, Repo, SessionInfo, Task, TrackedTerminal } from "../types";
-import { errText, formatTs, itemPrUrl, prLabel, snoozeUntil, timeAgo } from "../util";
+import { errText, formatTs, itemPrUrl, prLabel, shortWhen, snoozeUntil, timeAgo } from "../util";
 import { ExternalLinkIcon, FocusIcon, JiraPill, KindIcon, RefreshIcon, Spinner } from "../ui";
 import { Markdown } from "../markdown";
 import { ItemBody } from "../item-body";
@@ -20,9 +20,12 @@ import { parseGrillRound, formatGrillAnswers } from "../grill-format";
 import { QuestionReply } from "../QuestionReply";
 import { GrillRoundDialog } from "../GrillRoundDialog";
 import { TaskActionsMenu, useTaskHistory } from "../TaskHistory";
+import { ForkTaskDialog } from "../ForkTaskDialog";
+import { TangentDialog } from "../TangentDialog";
 import { ActionStatus, ActionsMenu, type ActionItem } from "../ActionsMenu";
 import { useMarkdownCopy } from "../RedactedMarkdown";
 import { SnoozeButton } from "../SnoozeButton";
+import { ReminderDialog } from "../ReminderDialog";
 import { inboxReportMarkdown } from "../redacted-export";
 import { ResizeHandle } from "../ResizeHandle";
 import { usePaneWidth } from "../use-pane-size";
@@ -85,12 +88,20 @@ function PrTriageBadge({ raw, detailed = false }: { raw: string | null | undefin
 }
 
 function AgentRunBadge({ status }: { status: AgentRunStatus }) {
-  const label = status === "running" ? "agent running" : status === "stopped" ? "agent stopped" : "agent status unknown";
+  const label = status === "running"
+    ? "agent running"
+    : status === "paused"
+      ? "paused on quota"
+      : status === "stopped"
+        ? "agent stopped"
+        : "agent status unknown";
   const title = status === "running"
     ? "Omnigent session is working or waiting on you."
-    : status === "stopped"
-      ? "Omnigent session stopped while this task is still dispatched."
-      : "No Omnigent session status is available for this task.";
+    : status === "paused"
+      ? "The provider's quota or rate limit stopped this run. Corral parks the task and resumes it automatically when headroom returns."
+      : status === "stopped"
+        ? "Omnigent session stopped while this task is still dispatched."
+        : "No Omnigent session status is available for this task.";
   return <span className={`badge badge-agent-${status}`} title={title}>{label}</span>;
 }
 
@@ -152,13 +163,22 @@ function ForcePrRefresh({ task, onChecked }: { task: Task; onChecked: () => void
 }
 
 /** Report-level actions: history and the redacted copy share one overflow button. */
-function ReportActionsMenu({ item, task, version = 0, disabled = false }: { item: Item; task: Task | null; version?: number; disabled?: boolean }) {
+function ReportActionsMenu({ item, task, version = 0, disabled = false, onFork, onTangent }: {
+  item: Item;
+  task: Task | null;
+  version?: number;
+  disabled?: boolean;
+  onFork?: (task: Task) => void;
+  onTangent?: (task: Task) => void;
+}) {
   const title = task ? task.title || task.prompt.trim().split("\n")[0] || "Untitled task" : itemDisplayTitle(item.title);
   const { show, dialog } = useTaskHistory(task?.id ?? "", title, version);
   const markdown = useMemo(() => inboxReportMarkdown(item, task), [item, task]);
   const { copy, status } = useMarkdownCopy(markdown);
   const items: ActionItem[] = [];
   if (task) items.push({ label: "History", onSelect: show, title: "Every recorded event on this task" });
+  if (task && onFork) items.push({ label: "Fork task…", onSelect: () => onFork(task), title: "Start a second attempt on its own branch and PR, in a sibling worktree" });
+  if (task && onTangent) items.push({ label: "Ask a tangent…", onSelect: () => onTangent(task), title: "Ask a side question in a read-only task: the answer arrives here, the coding session is left alone" });
   items.push({ label: "Copy Markdown", onSelect: copy, title: "Copy redacted Markdown for Slack, Jira or GitHub" });
   return (
     <>
@@ -221,10 +241,15 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const [openBusy, setOpenBusy] = useState(false);
   const [attachCmd, setAttachCmd] = useState<string | null>(null);
   const [grillOpen, setGrillOpen] = useState(false);
+  const [reminderOpen, setReminderOpen] = useState(false);
   const [planViewing, setPlanViewing] = useState<{ revisionId: string | null; version: number | null }>({ revisionId: null, version: null });
   const [planConflict, setPlanConflict] = useState<PlanStaleConflict | null>(null);
   const [approvePlanBusy, setApprovePlanBusy] = useState(false);
   const [planNotice, setPlanNotice] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
+  /** The task a fork or tangent dialog is open on, and what the last one did. */
+  const [forkSource, setForkSource] = useState<Task | null>(null);
+  const [tangentSource, setTangentSource] = useState<Task | null>(null);
+  const [workflowNotice, setWorkflowNotice] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
 
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -233,6 +258,16 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   }, []);
 
   const clearPlanConflict = useCallback(() => setPlanConflict(null), []);
+
+  const openFork = useCallback((task: Task) => {
+    setWorkflowNotice(null);
+    setForkSource(task);
+  }, []);
+
+  const openTangent = useCallback((task: Task) => {
+    setWorkflowNotice(null);
+    setTangentSource(task);
+  }, []);
 
   // A different item must not inherit an open interview round or stale plan notice.
   useEffect(() => {
@@ -440,7 +475,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
     setReplyOk(null);
     try {
       const res = answers ? await api.replyAnswers(selected.id, answers) : permission ? await api.replyPermission(selected.id, permission) : await api.replyItem(selected.id, text);
-      setReplyOk(`Sent to ${res.sent_to}`);
+      setReplyOk(res.sent_to ? `Sent to ${res.sent_to}` : "Sent to the epic agent");
       setReplyText("");
       setGrillOpen(false);
       applyItem(res.item ?? { ...selected, status: "resolved", resolved_ms: Date.now(), snooze_until_ms: null });
@@ -634,7 +669,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             <div className="pane-note">{statusFilter === "open" ? "Nothing needs you." : "Nothing here."}</div>
           ) : (
             items.map((item) => {
-              const needsYou = item.status === "open" && (item.kind === "question" || item.kind === "plan" || item.kind === "launch" || item.kind === "amendment");
+              const needsYou = item.status === "open" && (item.kind === "question" || item.kind === "plan" || item.kind === "launch" || item.kind === "amendment" || item.kind === "escalation");
               const snoozed = item.status === "open" && !isHandlingItem(item) && item.snooze_until_ms !== null && item.snooze_until_ms > Date.now();
               const rowTask = item.task_id ? tasksById[item.task_id] : undefined;
               const rowLocation = statusFilter === "in-progress" ? taskLocation(rowTask, repos) : null;
@@ -693,7 +728,14 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                       </span>
                     </span>
                     {needsYou ? <span className="badge badge-urgent">needs you</span> : null}
-                    {isRepeatSnoozed(item) ? (
+                    {item.reminder_until_ms ? (
+                      <span
+                        className={`badge ${item.reminder_until_ms > now ? "badge-reminder" : "badge-reminder badge-reminder-due"}`}
+                        title={item.reminder_note ? `${item.reminder_note} · ${formatTs(item.reminder_until_ms)}` : formatTs(item.reminder_until_ms)}
+                      >
+                        {item.reminder_until_ms > now ? `reminder ${shortWhen(item.reminder_until_ms)}` : "reminder due"}
+                      </span>
+                    ) : isRepeatSnoozed(item) ? (
                       <span className="badge badge-snoozed" title="Snoozed again and again: decide, delegate or archive it">
                         snoozed {item.snooze_count}×
                       </span>
@@ -810,7 +852,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   </button>
                 ) : <span className="muted">No session available.</span>}
                 <RequestArtifact key={selectedTask.id} task={selectedTask} />
-                <TaskActionsMenu task={selectedTask} version={eventVersion} disabled={actionsLocked} />
+                <TaskActionsMenu task={selectedTask} version={eventVersion} disabled={actionsLocked} onFork={openFork} onTangent={openTangent} />
                 <button className="btn" disabled={actionsLocked} onClick={() => void archiveTask(selectedTask)} title="Archive this task and its session in Omnigent when it has one">
                   Archive task
                 </button>
@@ -917,7 +959,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
 
             <div className={`detail-actions${grillRound.length > 0 ? " grill-actions" : ""}`}>
               <div className="action-row">
-                {selected.source_ref ? (
+                {selected.source_ref && selected.kind !== "escalation" ? (
                   <button className="btn btn-primary" onClick={() => void openConversation()} disabled={openBusy}>
                     {openBusy ? <Spinner /> : null}
                     {openBusy ? "Opening…" : "Open conversation"}
@@ -997,7 +1039,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   </>
                 ) : null}
                 {linkedTask ? <RequestArtifact key={linkedTask.id} task={linkedTask} /> : null}
-                <ReportActionsMenu item={selected} task={linkedTask} version={eventVersion} disabled={actionsLocked} />
+                <ReportActionsMenu item={selected} task={linkedTask} version={eventVersion} disabled={actionsLocked} onFork={openFork} onTangent={openTangent} />
                 <button
                   className="btn"
                   onClick={() => void runAction(() => api.resolveItem(selected.id))}
@@ -1016,8 +1058,21 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   key={selected.id}
                   disabled={actionsLocked}
                   onSnooze={(preset) => void runAction(() => api.snoozeItem(selected.id, snoozeUntil(preset)))}
+                  onRemind={() => setReminderOpen(true)}
                 />
               </div>
+              {reminderOpen ? (
+                <ReminderDialog
+                  key={selected.id}
+                  kind="item"
+                  id={selected.id}
+                  title={selected.title}
+                  untilMs={selected.reminder_until_ms ?? null}
+                  note={selected.reminder_note ?? null}
+                  onSaved={() => undefined}
+                  onClose={() => setReminderOpen(false)}
+                />
+              ) : null}
               {actionError ? <div className="inline-error">{actionError}</div> : null}
               {attachCmd ? (
                 <div className="inline-ok">
@@ -1025,7 +1080,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                 </div>
               ) : null}
 
-              {selected.kind === "launch" || selected.kind === "amendment" || (selected.kind === "plan" && linkedTask?.kind === "spec") ? null : <div className="reply-block">
+              {selected.kind === "launch" || selected.kind === "amendment" || selected.kind === "wait" || (selected.kind === "plan" && linkedTask?.kind === "spec") ? null : <div className="reply-block">
                 {grillRound.length > 0 ? <>
                   <button type="button" className="btn btn-primary"
                     title="Open the interview round in a modal"
@@ -1091,7 +1146,9 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                 <textarea
                   ref={replyRef}
                   className="reply-input"
-                  placeholder="Reply to the agent's terminal…  (Cmd/Ctrl+Enter to send)"
+                  placeholder={selected.kind === "escalation"
+                    ? "Answer the epic agent — your reply starts the next cycle…  (Cmd/Ctrl+Enter to send)"
+                    : "Reply to the agent's terminal…  (Cmd/Ctrl+Enter to send)"}
                   value={replyText}
                   rows={3}
                   onChange={(e) => setReplyText(e.target.value)}
@@ -1107,6 +1164,11 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   {selected.snooze_until_ms !== null && selected.snooze_until_ms > now ? (
                     <span className="muted">Snoozed until {formatTs(selected.snooze_until_ms)}</span>
                   ) : null}
+                  {selected.reminder_until_ms ? (
+                    <span className="muted" title={selected.reminder_note ?? undefined}>
+                      Reminder {shortWhen(selected.reminder_until_ms)}{selected.reminder_note ? `: ${selected.reminder_note}` : ""}
+                    </span>
+                  ) : null}
                 </div>
                 </>}
               </div>}
@@ -1114,6 +1176,38 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
           </>
         )}
       </div>
+      {forkSource ? (
+        <ForkTaskDialog
+          source={forkSource}
+          onClose={() => setForkSource(null)}
+          onDone={(taskId, dispatchError) => {
+            setForkSource(null);
+            refresh();
+            setWorkflowNotice(dispatchError
+              ? { kind: "warn", text: `Fork created, but it did not start: ${dispatchError}` }
+              : { kind: "ok", text: `Fork created — its task is ${taskId.slice(0, 8)}.` });
+          }}
+        />
+      ) : null}
+      {tangentSource ? (
+        <TangentDialog
+          source={tangentSource}
+          onClose={() => setTangentSource(null)}
+          onDone={(taskId, dispatchError) => {
+            setTangentSource(null);
+            refresh();
+            setWorkflowNotice(dispatchError
+              ? { kind: "warn", text: `Tangent created, but it did not start: ${dispatchError}` }
+              : { kind: "ok", text: `Tangent asked — its answer arrives here as a new item (task ${taskId.slice(0, 8)}).` });
+          }}
+        />
+      ) : null}
+      {workflowNotice ? (
+        <div className={`plan-approve-notice plan-approve-notice-${workflowNotice.kind}`} role={workflowNotice.kind === "warn" ? "alert" : "status"}>
+          <span>{workflowNotice.text}</span>
+          <button type="button" className="btn" onClick={() => setWorkflowNotice(null)}>Dismiss</button>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -7,10 +7,13 @@ import type { SessionCleanupReport, SessionCleanupStatus } from "../../shared/se
 // Any 401 surfaces an "unauthorized" state through setUnauthorizedHandler.
 
 import type { AttachmentInput } from "./attachments";
-import type { AgentQuota, ApprovePlanResponse, Config, DailyActivity, Epic, EpicDetail, EpicSummary, Item, JiraImportResult, JiraSearchResult, ModelAvailability, ModelCatalog, PlanReview, PlanReviewComment, PlanRevisionsResponse, PlatformRateLimit, Pull, Repo, SessionInfo, Task, TaskEvent, TrackedTerminal, UsageRange, UsageReport } from "./types";
+import type { AgentQuota, ApprovePlanResponse, Config, DailyActivity, Epic, EpicDetail, EpicSummary, EpicUsageReport, Item, JiraImportResult, JiraSearchResult, ModelAvailability, ModelCatalog, PlanReview, PlanReviewComment, PlanRevisionsResponse, PlatformRateLimit, Pull, Repo, SessionInfo, Task, TaskEvent, TrackedTerminal, UsageRange, UsageReport } from "./types";
 
 /** Schedule and run state of a server-side analysis (improvement, skills). */
 export type AnalysisStatus = { intervalDays: number; lastSuccessMs: number | null; lastAttemptMs: number | null; error: string | null; running: boolean };
+
+/** An inbox reply: `sent_to` is the agent terminal, or absent when an epic escalation answered the epic agent. */
+export type ReplyResult = { ok: boolean; sent_to?: string; epic_id?: string; item?: Item };
 
 export class ApiError extends Error {
   readonly status: number;
@@ -203,6 +206,25 @@ export type NewTaskInput = {
   jira_parent_key?: string | null;
 };
 
+/** What a fork may override: everything else comes from the source task. */
+export type ForkTaskInput = {
+  title?: string;
+  /** The human's note: replaces the generated fork prompt when non-empty. */
+  prompt?: string;
+  /** Harness to compare on; the source's when omitted. */
+  target?: string;
+  base_branch?: string | null;
+};
+
+/** A tangent carries the side question; everything else comes from the source. */
+export type TangentInput = {
+  question: string;
+  title?: string;
+  target?: string;
+  /** Start it right away (default) so the answer reaches the inbox. */
+  dispatch?: boolean;
+};
+
 export type JiraConfigInput = {
   baseUrl?: string;
   email?: string;
@@ -214,18 +236,21 @@ export const api = {
   // ---- inbox ----
   listItems: (params: { status?: Item["status"]; kind?: Item["kind"] } = {}): Promise<Item[]> =>
     get<Item[]>(`/api/items${query({ status: params.status, kind: params.kind })}`),
-  replyItem: (id: string, text: string): Promise<{ ok: boolean; sent_to: string; item?: Item }> =>
-    post<{ ok: boolean; sent_to: string; item?: Item }>(`/api/items/${id}/reply`, { text }),
-  replyPermission: (id: string, permission: string): Promise<{ ok: boolean; sent_to: string; item?: Item }> =>
-    post<{ ok: boolean; sent_to: string; item?: Item }>(`/api/items/${id}/reply`, { permission }),
-  replyAnswers: (id: string, content: Record<string, string | string[]>): Promise<{ ok: boolean; sent_to: string; item?: Item }> =>
-    post<{ ok: boolean; sent_to: string; item?: Item }>(`/api/items/${id}/reply`, { content }),
+  replyItem: (id: string, text: string): Promise<ReplyResult> =>
+    post<ReplyResult>(`/api/items/${id}/reply`, { text }),
+  replyPermission: (id: string, permission: string): Promise<ReplyResult> =>
+    post<ReplyResult>(`/api/items/${id}/reply`, { permission }),
+  replyAnswers: (id: string, content: Record<string, string | string[]>): Promise<ReplyResult> =>
+    post<ReplyResult>(`/api/items/${id}/reply`, { content }),
   summarizeItem: (id: string): Promise<Item> => post<Item>(`/api/items/${id}/summarize`),
   resolveItem: (id: string): Promise<Item> => post<Item>(`/api/items/${id}/resolve`),
   archiveItem: (id: string): Promise<Item> => post<Item>(`/api/items/${id}/archive`),
   syncPrs: (): Promise<{ ok: boolean; ran: boolean }> => post<{ ok: boolean; ran: boolean }>("/api/prs/sync"),
   snoozeItem: (id: string, untilMs: number): Promise<Item> =>
     post<Item>(`/api/items/${id}/snooze`, { until_ms: untilMs }),
+  /** A deliberate reminder: custom time + optional note, counted apart from snoozes. */
+  remindItem: (id: string, untilMs: number | null, note: string | null = null): Promise<Item> =>
+    post<Item>(`/api/items/${id}/remind`, { until_ms: untilMs, note }),
 
   // ---- epics ----
   listEpics: async (): Promise<(Epic & { summary: EpicSummary })[]> => {
@@ -241,6 +266,8 @@ export const api = {
     post(`/api/epics/${id}/requests`, input),
   getEpic: async (id: string): Promise<EpicDetail> => checkEpicDetail(await get(`/api/epics/${id}`), "GET", `/api/epics/${id}`),
   getEpicAgent: (id: string): Promise<EpicAgentView> => get(`/api/epics/${id}/agent`),
+  getEpicUsage: (id: string, range: UsageRange = "7d"): Promise<EpicUsageReport> =>
+    get<EpicUsageReport>(`/api/epics/${id}/usage${query({ range })}`),
   configureEpicAgent: (id: string, settings: EpicAgentSettings): Promise<EpicAgentView> => put(`/api/epics/${id}/agent`, settings),
   runEpicAgent: (id: string, instruction?: string): Promise<EpicAgentView> =>
     post(`/api/epics/${id}/agent/run`, instruction ? { instruction } : undefined),
@@ -265,6 +292,12 @@ export const api = {
   /** Merge several tasks on one topic into a task that carries their work. */
   mergeTasks: (input: { ids: string[]; title?: string; prompt?: string; archive_sources?: boolean }): Promise<{ task: Task; merged: string[] }> =>
     post<{ task: Task; merged: string[] }>("/api/tasks/merge", input),
+  /** Fork a task: a second attempt on its own branch, in a sibling worktree. */
+  forkTask: (id: string, input: ForkTaskInput): Promise<{ task: Task }> =>
+    post<{ task: Task }>(`/api/tasks/${id}/fork`, input),
+  /** Ask a side question next to a task: a read-only ops task on its folder. */
+  askTangent: (id: string, input: TangentInput): Promise<{ task: Task; dispatch_error: string | null }> =>
+    post<{ task: Task; dispatch_error: string | null }>(`/api/tasks/${id}/tangent`, input),
   getPlanRevisions: (taskId: string): Promise<PlanRevisionsResponse> =>
     get<PlanRevisionsResponse>(`/api/tasks/${taskId}/plan-revisions`),
   requestPlanChanges: (
@@ -275,6 +308,8 @@ export const api = {
   approvePlan: (taskId: string, revisionId?: string): Promise<ApprovePlanResponse> =>
     post<ApprovePlanResponse>(`/api/tasks/${taskId}/approve-plan`, revisionId ? { revision_id: revisionId } : undefined),
   patchTask: (id: string, input: Partial<Task>): Promise<Task> => patch<Task>(`/api/tasks/${id}`, input),
+  remindTask: (id: string, untilMs: number | null, note: string | null = null): Promise<Task> =>
+    post<Task>(`/api/tasks/${id}/remind`, { until_ms: untilMs, note }),
   requestArtifact: (id: string): Promise<{ ok: boolean }> => post(`/api/tasks/${id}/artifact`),
   /** Archive a task with its session when it has one; otherwise just archive the task. */
   archiveTask: (task: Pick<Task, "id" | "terminal_address">): Promise<Task> => task.terminal_address
@@ -319,7 +354,8 @@ export const api = {
     post<{ pulls: Pull[]; fetched_ms: number }>("/api/pulls/refresh"),
 
   // ---- sessions ----
-  listSessions: (): Promise<SessionInfo[]> => get<SessionInfo[]>("/api/sessions"),
+  listSessions: (opts?: { includeFinished?: boolean }): Promise<SessionInfo[]> =>
+    get<SessionInfo[]>(opts?.includeFinished ? "/api/sessions?state=all" : "/api/sessions"),
   getSessionCleanup: (): Promise<SessionCleanupStatus> => get<SessionCleanupStatus>("/api/sessions/cleanup"),
   runSessionCleanup: (opts?: { dryRun?: boolean }): Promise<SessionCleanupReport> =>
     post<SessionCleanupReport>("/api/sessions/cleanup", opts ?? {}),

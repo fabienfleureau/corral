@@ -60,7 +60,7 @@ export const MCP_TOOLS = [
       properties: {
         include_snoozed: { type: "boolean", description: "Include currently snoozed items (default false)" },
         include_handling: { type: "boolean", description: "Include items currently being handled by an agent (default false)" },
-        kind: { type: "string", enum: ["question", "pr", "digest", "plan", "launch", "amendment"], description: "Optional item kind filter" },
+        kind: { type: "string", enum: ["question", "pr", "digest", "plan", "launch", "amendment", "escalation"], description: "Optional item kind filter" },
         limit: { type: "integer", description: "Max items to return (default 30, max 100)" },
       },
       additionalProperties: false,
@@ -206,10 +206,10 @@ const BUCKET_RANK: Record<TriageBucket, number> = {
   other: 3,
 };
 
-const VALID_ITEM_KINDS = new Set(["question", "pr", "digest", "plan", "launch", "amendment"]);
+const VALID_ITEM_KINDS = new Set(["question", "pr", "digest", "plan", "launch", "amendment", "escalation"]);
 
 function classifyBucket(item: Item): TriageBucket {
-  if (item.kind === "question" || item.kind === "plan" || item.kind === "amendment" || (item.snooze_count ?? 0) >= 2) {
+  if (item.kind === "question" || item.kind === "plan" || item.kind === "amendment" || item.kind === "escalation" || (item.snooze_count ?? 0) >= 2) {
     return "blocking";
   }
   if (item.kind === "pr") return item.ready === 1 ? "ready_pr" : "waiting_pr";

@@ -3,11 +3,13 @@ import type { CSSProperties, FormEvent } from "react";
 import type {
   EpicAgentE2e,
   EpicAgentE2eStatus,
+  EpicAgentEscalation,
   EpicAgentRunState,
   EpicAgentSettings,
   EpicAgentStepStatus,
   EpicAgentView,
 } from "../../shared/epic-agent";
+import type { EpicUsageRow } from "../../shared/epic-usage";
 import { api } from "./api";
 import { favoritesFor, repoContext } from "./favorite-context";
 import { Markdown } from "./markdown";
@@ -16,7 +18,7 @@ import type { PaneLimits } from "./pane-size";
 import { ResizeHandle } from "./ResizeHandle";
 import type { Favorite, Repo } from "./types";
 import { usePaneWidth } from "./use-pane-size";
-import { errText } from "./util";
+import { errText, tokens, usd } from "./util";
 
 const SETTINGS_LIMITS: PaneLimits = { min: 320, max: 540 };
 const SETTINGS_DEFAULT_WIDTH = 360;
@@ -58,23 +60,46 @@ const E2E_STATUS_BADGE: Record<EpicAgentE2eStatus, string> = {
   not_applicable: "badge",
 };
 
+const ESCALATION_LABEL: Record<EpicAgentEscalation, string> = {
+  blockers_only: "Blockers only",
+  every_cycle: "Every cycle",
+  off: "Off",
+};
+
+/** "1 of 2 task slots busy", the Epic page's one-line cap readout. */
+export function slotText(concurrency: Pick<EpicAgentView["concurrency"], "running" | "limit"> | null | undefined): string {
+  if (!concurrency) return "";
+  return `${concurrency.running} of ${concurrency.limit} task slot${concurrency.limit === 1 ? "" : "s"} busy`;
+}
+
+/** Why a launch waits, naming the tasks that hold the slots. */
+export function capReason(concurrency: EpicAgentView["concurrency"] | null | undefined): string {
+  if (!concurrency || !concurrency.at_limit) return "";
+  const holders = concurrency.running_tasks.map((task) => task.jira_key ?? task.title).join(", ");
+  return `Concurrency cap reached: ${slotText(concurrency)}${holders ? ` (${holders})` : ""}. Wait for a task to finish or raise the cap in the agent settings.`;
+}
+
 export function EpicAgentPanel({
   epicKey,
   view,
   repos,
   favorites,
+  epicFavorite,
   onUpdate,
 }: {
   epicKey: string;
   view: EpicAgentView;
   repos: Repo[];
   favorites: Favorite[];
+  /** The epic's worker favorite: what its tasks run on, unlike the coordinator favorite. */
+  epicFavorite?: Favorite | null;
   onUpdate: (view: EpicAgentView) => void;
 }) {
   const [settings, setSettings] = useState<EpicAgentSettings>(view.settings);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [epicUsage, setEpicUsage] = useState<EpicUsageRow | null>(null);
   const settingsPane = usePaneWidth("corral.epicAgentSettingsWidth", SETTINGS_DEFAULT_WIDTH, SETTINGS_LIMITS);
 
   // Sync draft settings when switching to another epic.
@@ -83,6 +108,16 @@ export function EpicAgentPanel({
     setError("");
     setNotice("");
   }, [view.epicId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Spend for this epic only: the Usage page has the cross-epic table.
+  useEffect(() => {
+    let cancelled = false;
+    setEpicUsage(null);
+    api.getEpicUsage(view.epicId, "7d")
+      .then((report) => { if (!cancelled) setEpicUsage(report.epic); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [view.epicId, view.reportMs]);
 
   const { report, runState } = view;
   const running = runState === "starting" || runState === "running" || runState === "blocked";
@@ -161,6 +196,9 @@ export function EpicAgentPanel({
                   {attentionCount > 0 && (
                     <span className="badge badge-wait">{attentionCount} item{attentionCount > 1 ? "s" : ""} flagged</span>
                   )}
+                  <span className={view.concurrency.at_limit ? "badge badge-wait" : "badge badge-mute"}>
+                    {slotText(view.concurrency)}
+                  </span>
                 </div>
               )}
             </div>
@@ -174,6 +212,8 @@ export function EpicAgentPanel({
               </p>
             )}
           </section>
+
+          <SpendCard concurrency={view.concurrency} usage={epicUsage} />
 
           <section className="panel-form">
             <h4 className="panel-title">Discovered steps</h4>
@@ -290,7 +330,7 @@ export function EpicAgentPanel({
             </div>
 
             <div className="field">
-              <label htmlFor="epic-agent-favorite">Favorite</label>
+              <label htmlFor="epic-agent-favorite">Coordinator favorite</label>
               <select
                 id="epic-agent-favorite"
                 name="favorite"
@@ -308,7 +348,34 @@ export function EpicAgentPanel({
                 ))}
               </select>
               <small id="epic-agent-favorite-help" className="muted kpi-meta">
-                Supplies the harness, agent, model and reasoning. Filtered by the working directory context.
+                Runs this cycle only: it plans, creates tasks and reports. Keep it lightweight (small model, low reasoning).
+                Implementation work runs on the epic's <strong>Task favorite</strong>
+                {epicFavorite ? <> (<strong>{epicFavorite.name}</strong>)</> : " (none set on this epic yet)"}.
+              </small>
+              {epicFavorite && settings.favorite === epicFavorite.name ? (
+                <small className="muted kpi-meta">
+                  Same favorite as the epic's tasks: every cycle costs the worker conf's model and reasoning.
+                </small>
+              ) : null}
+            </div>
+
+            <div className="field">
+              <label htmlFor="epic-agent-max-concurrent">Max concurrent tasks</label>
+              <input
+                id="epic-agent-max-concurrent"
+                name="maxConcurrentTasks"
+                type="number"
+                min={1}
+                max={10}
+                step={1}
+                value={settings.maxConcurrentTasks}
+                disabled={busy}
+                aria-describedby="epic-agent-max-concurrent-help"
+                onChange={(event) => change({ maxConcurrentTasks: Number(event.target.value) })}
+              />
+              <small id="epic-agent-max-concurrent-help" className="muted kpi-meta">
+                How many epic tasks may run at once. A launch above it is refused with a queue signal, so the
+                agent keeps the rest for a later cycle instead of fanning out.
               </small>
             </div>
 
@@ -330,6 +397,29 @@ export function EpicAgentPanel({
                 <small className="muted kpi-meta">
                   Next cycle {view.nextRunMs <= Date.now() ? "due now" : new Date(view.nextRunMs).toLocaleString()}
                 </small>
+              )}
+            </div>
+
+            <div className="field">
+              <label htmlFor="epic-agent-escalation">Escalate to the inbox</label>
+              <select
+                id="epic-agent-escalation"
+                name="escalation"
+                value={settings.escalation}
+                disabled={busy}
+                aria-describedby="epic-agent-escalation-help"
+                onChange={(event) => change({ escalation: event.target.value as EpicAgentSettings["escalation"] })}
+              >
+                {(Object.keys(ESCALATION_LABEL) as EpicAgentEscalation[]).map((policy) => (
+                  <option key={policy} value={policy}>{ESCALATION_LABEL[policy]}</option>
+                ))}
+              </select>
+              <small id="epic-agent-escalation-help" className="muted kpi-meta">
+                A finished cycle that needs you — clarifications, problems, missing specs or a failed run — raises one inbox item.
+                Your reply becomes the next cycle's one-time instruction and starts it.
+              </small>
+              {view.escalationItemId && (
+                <a className="kpi-meta" href="#/inbox">Waiting in your inbox ↗</a>
               )}
             </div>
 
@@ -366,6 +456,47 @@ export function EpicAgentPanel({
           </div>
         </form>
       </div>
+    </section>
+  );
+}
+
+function SpendCard({ concurrency, usage }: { concurrency: EpicAgentView["concurrency"]; usage: EpicUsageRow | null }) {
+  const holders = concurrency.running_tasks.map((task) => task.jira_key ?? task.title).join(", ");
+  return (
+    <section className="panel-form" aria-labelledby="epic-agent-spend-title">
+      <div className="epic-agent-overview-head">
+        <h4 id="epic-agent-spend-title" className="panel-title">Spend and parallelism</h4>
+        <span className={concurrency.at_limit ? "badge badge-wait" : "badge badge-mute"}>{slotText(concurrency)}</span>
+      </div>
+      <p className="muted kpi-copy">
+        {concurrency.at_limit
+          ? capReason(concurrency)
+          : `Up to ${concurrency.limit} epic task${concurrency.limit === 1 ? "" : "s"} run at once; this epic's agent queues the rest for a later cycle.${holders ? ` Running now: ${holders}.` : ""}`}
+      </p>
+      {usage ? (
+        <>
+          <dl className="epic-agent-spend">
+            <div>
+              <dt>Coordinator cycles</dt>
+              <dd>{usd(usage.agent.cost_usd)} <span className="muted">· {tokens(usage.agent.tokens)} tokens</span></dd>
+            </div>
+            <div>
+              <dt>Child tasks</dt>
+              <dd>{usd(usage.tasks.cost_usd)} <span className="muted">· {tokens(usage.tasks.tokens)} tokens</span></dd>
+            </div>
+            <div>
+              <dt>Total, last 7 days</dt>
+              <dd><strong>{usd(usage.total.cost_usd)}</strong> <span className="muted">· {tokens(usage.total.tokens)} tokens</span></dd>
+            </div>
+          </dl>
+          <p className="muted kpi-meta">
+            Child task spend is matched by worktree. Coordinator spend is estimated from this epic's working directory
+            during each recorded cycle window, so a human session in the same folder is counted too.
+          </p>
+        </>
+      ) : (
+        <p className="muted kpi-meta">Loading spend…</p>
+      )}
     </section>
   );
 }

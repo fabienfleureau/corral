@@ -43,6 +43,16 @@ export type Task = {
   merged_from?: string | null;
   /** The merged task that absorbed this one: it is superseded. */
   merged_into?: string | null;
+  /** A deliberate wake-up: the Tasks page shows it and never counts as a snooze. */
+  reminder_until_ms?: number | null;
+  /** Optional note shown with the reminder. */
+  reminder_note?: string | null;
+  /** Deliberate reminders set, tracked apart from the inbox snooze count. */
+  reminder_count?: number;
+  /** The task this one forks: a second attempt on its own branch and PR. */
+  forked_from?: string | null;
+  /** The task this side question belongs to (a read-only ops task). */
+  tangent_of?: string | null;
   /** 1 once the ticket left its epic in Jira. */
   epic_out?: number;
   /** Resolved review command, frozen at dispatch; null when none. */
@@ -56,7 +66,7 @@ export type Task = {
 
 export type Item = {
   id: string;
-  kind: "question" | "pr" | "digest" | "plan" | "launch" | "amendment";
+  kind: "question" | "pr" | "digest" | "plan" | "launch" | "amendment" | "escalation" | "wait";
   status: "open" | "resolved" | "archived";
   title: string;
   summary: string; // structured summary ("" until summarized)
@@ -77,6 +87,9 @@ export type Item = {
   snooze_count?: number; // times the human snoozed it; 2+ is flagged and sorted first
   decision?: string | null; // the decision this item needs, in the human's words (focus view)
   next_step?: string | null; // where to resume next time; cleared once answered or archived
+  reminder_until_ms?: number | null; // a deliberate wake-up; hides the item like a snooze but is not counted as one
+  reminder_note?: string | null; // optional note shown with the reminder
+  reminder_count?: number; // deliberate reminders set, tracked apart from snooze_count
 };
 
 export type SessionInfo = {
@@ -103,6 +116,10 @@ export type TrackedTerminal = {
   last_status: string | null;
   last_turn: number;
   updated_ms: number;
+  /** Why the session is parked instead of running (`quota` today). */
+  paused_reason?: string | null;
+  /** When Corral probes the park again and may auto-resume the task. */
+  paused_until_ms?: number | null;
 };
 
 /** One entry of a task's history (see server/task-events.ts). */
@@ -316,6 +333,17 @@ export type UsageReport = {
     usd_per_done_task: number | null;
     top_tasks: { id: string; title: string; status: string; agent: UsageAgent | "mixed"; cost_usd: number; tokens: number }[];
   };
+  /** Per-epic rollup: child tasks exact, epic agent cycles estimated (ADR 0036). */
+  by_epic: EpicUsageRow[];
+};
+
+/** One epic's spend, from GET /api/epics/:id/usage. */
+export type EpicUsageReport = {
+  range: UsageRange;
+  since_ms: number | null;
+  generated_ms: number;
+  scanning: boolean;
+  epic: EpicUsageRow;
 };
 
 // ---- platform API rate limits (GET /api/rate-limits) ----
@@ -335,6 +363,7 @@ export interface PrAdditionsGroup { key: string; additions: number; available: n
 
 
 import type { EpicAgentRunState, EpicAgentView } from "../../shared/epic-agent.ts";
+import type { EpicUsageRow } from "../../shared/epic-usage.ts";
 
 export type EpicTaskState = "out" | "killed" | "merged" | "pr_ready" | "pr_open" | "running" | "ready" | "blocked";
 

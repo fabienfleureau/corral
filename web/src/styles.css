@@ -989,6 +989,17 @@ html.is-resizing * {
   color: var(--warn-ink);
 }
 
+/* A deliberate reminder: its own tone, so it does not read as a snooze. */
+.badge-reminder {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.badge-reminder-due {
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+
 .badge-target {
   background: var(--accent-soft);
   color: var(--accent-ink);
@@ -1137,6 +1148,10 @@ html.is-resizing * {
 
 .kind-question {
   color: var(--accent-ink);
+}
+
+.kind-escalation {
+  color: var(--warn-ink);
 }
 
 .kind-plan {
@@ -1783,6 +1798,17 @@ select:focus {
   box-shadow: 0 8px 24px rgba(16, 20, 26, 0.14), 0 1px 3px rgba(16, 20, 26, 0.08);
 }
 
+.snooze-sep {
+  display: block;
+  block-size: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+.reminder-dialog {
+  inline-size: min(460px, calc(100vw - 32px));
+}
+
 .actions-menu-trigger[aria-expanded="true"] {
   background: var(--bg-hover);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
@@ -2027,6 +2053,15 @@ select:focus {
 .merge-sources {
   display: grid;
   gap: 6px;
+}
+
+/* Fork and tangent dialogs: one line saying what the new task starts from. */
+.fork-source,
+.tangent-source {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .merge-source-list {
@@ -2970,6 +3005,11 @@ select:focus {
   color: var(--warn-ink);
 }
 
+.badge-agent-paused {
+  background: color-mix(in srgb, var(--sig-blue) 20%, transparent);
+  color: var(--sig-blue);
+}
+
 .badge-agent-unknown {
   background: var(--chip-bg);
   color: var(--muted);
@@ -3172,6 +3212,10 @@ select:focus {
 }
 
 /* sessions */
+.session-filters {
+  margin-bottom: 12px;
+}
+
 .session-list {
   display: flex;
   flex-direction: column;

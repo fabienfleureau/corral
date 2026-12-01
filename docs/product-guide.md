@@ -36,6 +36,18 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   then dispatch as usual and land the topic as one PR. Sources keep their
   history and PR links and show **merged into …**; the merged row shows
   **merges N tasks** ([ADR 0030](adr/0030-merge-tasks-into-one.md)).
+- **Forking and tangents** — two actions on any task (row overflow menu, and on
+  the inbox item's task) ([ADR 0034](adr/0034-fork-task-and-tangent-side-thread.md)).
+  **Fork task…** creates a second attempt at the same work: a `code` task in the
+  same repository that branches from the original's branch, carries the original
+  description and its latest handoff, and opens its own PR in a sibling worktree.
+  The form names it, says what this attempt should do differently, and lets you
+  pick another harness to compare; the original keeps its branch, worktree and PR
+  and shows **fork of …**. **Ask a tangent…** answers a side question next to a
+  task: a read-only `ops` task on that task's live worktree (or its folder) that
+  starts right away and reports the answer to the inbox, so the coding session's
+  context stays on the code. The tangent row shows **tangent on …**. Neither
+  action changes the source's prompt or session.
 - **Agent control (MCP)** — an agent can check what waits next, triage the
   inbox, create an open task, and give an instruction on a task by id or title.
   Seven tools are served over the authenticated HTTP API (`corral_next`,
@@ -114,7 +126,7 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   The **Ask about this epic** input takes any free-form request — a question, a change to the epic or its design, an action on an existing task, or creating epic or classic Corral tasks — and creates an open `ops` task tracked on the Tasks page, outside the Jira board.
   Its prompt starts with the epic's Jira ticket, summary and link, and at dispatch it receives `skills/epic-request.md` so the agent can determine your intent and interact with the epic and Corral tasks through the Corral API.
   A Jira ticket marked **Killed** is cancelled, not merged: a resync hides it from the Epics page, removes it from the summary and no longer lets it block other tickets. A task whose prerequisite was killed keeps a note on the epic.
-  Each epic also has an optional **Autonomous implementation agent** (configured with a working directory, favorite, optional hourly/daily cadence, and persistent context — mirroring KPI monitoring). When run, it discovers implementation steps autonomously, operates through real Corral tasks like a human (creating tasks in the right repository and agent, launching/dispatching unblocked tasks, updating task and Jira statuses, instructing running tasks and refreshing PRs), runs E2E tests when possible, reports problems, missing specs/information and clarification requests on the Epic page, and keeps durable memory in `.corral/epic-<key>-memory.md`. Use the **One-time instruction** form on the Epic page to answer clarifications or steer a single run without saving the message into persistent settings; the agent addresses it and folds durable answers into its memory.
+  Each epic also has an optional **Autonomous implementation agent** (configured with a working directory, favorite, optional hourly/daily cadence, and persistent context — mirroring KPI monitoring). When run, it discovers implementation steps autonomously, operates through real Corral tasks like a human (creating tasks in the right repository and agent, launching/dispatching unblocked tasks, updating task and Jira statuses, instructing running tasks and refreshing PRs), runs E2E tests when possible, reports problems, missing specs/information and clarification requests on the Epic page, and keeps durable memory in `.corral/epic-<key>-memory.md`. Use the **One-time instruction** form on the Epic page to answer clarifications or steer a single run without saving the message into persistent settings; the agent addresses it and folds durable answers into its memory. A cycle that reports clarifications, problems or missing specs — or that fails — also raises one **inbox escalation** item per epic, so you can answer from the inbox: your reply becomes the next cycle's one-time instruction and starts it. **Escalate to the inbox** on the Epic page sets the policy: *Blockers only* (default), *Every cycle*, or *Off*. A later clean cycle resolves the item by itself; a cycle that is still flagged updates the same item instead of adding another. The **Coordinator favorite** runs the cycle itself, so keep it lightweight (a small model, low reasoning): the agent plans, creates and launches tasks, and reports, while implementation runs on the epic's **Task favorite**. **Max concurrent tasks** (default 3, 1–10) caps how many of the epic's tasks run at once: a launch past it — by the agent or by you on the Epic page — is refused with a queue signal, so the rest wait for a later cycle instead of fanning out, and the Epic page shows the slots in use and why a ready task is waiting. The epic's own spend (coordinator cycles and child tasks, last 7 days) sits under the agent report; the Usage page's **Spend by epic** table lists every epic with spend next to its task slots, with child task spend matched by worktree and coordinator spend estimated from the epic's working directory during each recorded cycle ([ADR 0036](adr/0036-epic-agent-concurrency-and-usage.md)).
   A ticket's `Préconditions` are checked by the agent before it starts. The epic's
   **design** is versioned: publishing a revision writes the current version into the
   Jira epic, marks started tasks **impacted**, and an assistant proposes an
@@ -131,7 +143,16 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   question batches and permission requests are answered from the item. Acknowledge,
   snooze (1h, 4h, tomorrow) and archive sit on top. An item snoozed twice or
   more shows `snoozed N×` and sorts first in its list; nothing else happens
-  automatically ([ADR 0021](adr/0021-flag-repeatedly-snoozed-items.md)). Archiving a task from the
+  automatically ([ADR 0021](adr/0021-flag-repeatedly-snoozed-items.md)).
+  **Snooze → Pick a time…** sets a deliberate reminder instead: an exact time
+  and an optional note, on an inbox item or on a task (the same action is in a
+  task's overflow menu). It hides the item like a snooze but counts on its own
+  `reminder_count`, so a deliberate wait is not read as putting work off
+  ([ADR 0032](adr/0033-task-level-reminders-and-agent-waits.md)). Agents can
+  park work the same way: `kind: "wait"` on `POST /api/reports` (or a `wait`
+  field in an autonomous epic cycle's report) stops the run with a wake-up
+  reminder instead of idling or polling, and the epic's next automatic cycle
+  waits for it. Archiving a task from the
   inbox also archives its session in Omnigent when it has one; the session leaves
   its repository project, which Corral deletes once no live session remains in
   it (a renamed or configured project is kept). A run that stops without a
@@ -139,14 +160,20 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   retried automatically with backoff (default: 2 retries at 15s / 60s for errors
   and crashes, 1 nudge at 15s for silent stops, 0 retries for fatal auth/billing
   errors), then surfaced as a question item carrying that last message instead
-  of sitting "in progress" forever ([ADR 0016](adr/0016-stopped-agent-retry-policy.md)). Both
+  of sitting "in progress" forever ([ADR 0016](adr/0016-stopped-agent-retry-policy.md)).
+  A temporary provider cap (`429`, rate limit, rolling/weekly quota) is not an
+  error to escalate: the task is parked as **paused on quota**, probed against
+  the provider's own quota snapshots (15m, 1h, 4h, 6h by default) and resumed
+  automatically as soon as headroom is back, or escalated to the inbox once the
+  pause budget (4 probes, at most 24h) is spent
+  ([ADR 0035](adr/0035-quota-aware-pause-and-auto-resume.md)). Both
   reported and captured item text render as Markdown; only the raw context
   drawer stays verbatim.
   The **In progress** tab lists only dispatched tasks whose Omnigent session is
   not stopped, marking each with its run state: **agent running** (working or
-  waiting on you) or **agent status unknown** when no session state is
-  available. Tasks whose session went idle, finished, or failed leave **In
-  progress**.
+  waiting on you), **paused on quota**, or **agent status unknown** when no
+  session state is available. Tasks whose session went idle, finished, or failed
+  leave **In progress**.
 - **Focus view** — **Focus** in the inbox toolbar shows one item at a time
   instead of the queue: the oldest request still waiting unless an item carries
   a note saved before the editor was removed. **Skip** passes on the item in
@@ -164,7 +191,12 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   is mergeable; a fresh PR is **orange** until automated reviews pass. An
   observe-only **risk triage** badge (`routine skim` or `deep review`,
   configurable per repo in `.corral/triage.json`, [ADR 0019](adr/0019-pr-risk-triage-observe-only.md))
-  highlights review depth without altering readiness or approvals. The same
+  highlights review depth without altering readiness or approvals. When a named
+  GitHub check fails on three consecutive observed heads, the PR item also shows
+  the check, the abbreviated commits and the available run links. A confirmed
+  pass clears the readout; it never changes readiness or the retry budget. This
+  is the first experiment from the
+  [Liza study](superpowers/specs/2026-11-30-liza-corral-study.md). The same
   spirit applies to the agent's own words: when a done report claims something
   the PR contradicts ("tests pass" with a red check, "docs only" with a code
   change, "no new dependencies" with a lockfile bump), the item body shows a
@@ -191,11 +223,11 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   raw shell transcripts in the browser, and never includes the verbatim agent
   output drawer. Check the result before pasting it into Slack, Jira or GitHub;
   nothing is uploaded by Corral ([ADR 0028](adr/0028-focused-task-actions.md)).
-- **Sessions** — the omnigent sessions Corral knows about, with a link out to each.
+- **Sessions** — the omnigent sessions Corral knows about, live ones plus the finished ones omnigent archived (the **Live**, **Finished** and **All** chips), with a link out to each and the scheduled orphan diagnosis below.
 - **Usage** — Claude Code, Codex, OpenCode Go and Antigravity spend from local session data,
   quota for those agents and Google (from Antigravity) with weekly/monthly exhaustion
-  predictions from each agent's current usage curve, cost per done task, PR
-  additions, and GitHub/GitLab API rate limits for the PR loop. The Over time chart splits cost or tokens by agent
+  predictions from each agent's current usage curve, cost per done task, spend by epic
+  next to each epic's running task slots, PR additions, and GitHub/GitLab API rate limits for the PR loop. The Over time chart splits cost or tokens by agent
   or by model; `#/usage?range=7d&group=model&metric=tokens` opens the model view.
 - **Model facts** — a shipped catalog of model facts (retention, quota, cost,
   benchmark scores) shows indicators on the task form.
@@ -292,7 +324,7 @@ the common keys; the file wins on restart.
 | `reviewers` | `cubic`, `ocr`, `ocr-claude`, `ocr-codex` | named pre-PR reviews: `{name, command}` (`{base_branch}` is substituted) or `{name, delegate: "claude" \| "codex"}`. The defaults only apply while `reviewers` is absent from your file: once saved from Settings the list is yours, so add `{"name": "ocr-codex", "delegate": "codex"}` by hand. Needs the `ocr` CLI (open-code-review ≥ 1.9, for `--format json`) on the host |
 | `models` | `{}` | overrides merged over the shipped model facts catalog |
 | `usage.prices` | `{}` | price overrides (USD/MTok) by model id or `prefix*` |
-| `stoppedRetry` | `{maxAttempts: 2, delaysSec: [15, 60], silentStopAttempts: 1}` | automatic retries/nudges when a dispatched task's session stops without reporting before escalating to the inbox |
+| `stoppedRetry` | `{maxAttempts: 2, delaysSec: [15, 60], silentStopAttempts: 1, quotaPauseAttempts: 4, quotaPauseDelaysSec: [900, 3600, 14400, 21600], quotaPauseMaxSec: 86400}` | automatic retries/nudges when a dispatched task's session stops without reporting before escalating to the inbox; quota/rate limits are parked and probed on `quotaPauseDelaysSec` instead, escalated after `quotaPauseAttempts` probes or `quotaPauseMaxSec` |
 | `workspaceRoots` | `~/workspace` | directories scanned for git repos |
 | `worktreesDir` | `~/.herdr/worktrees` | legacy; omnigent now creates worktrees |
 

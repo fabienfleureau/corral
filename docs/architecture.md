@@ -42,12 +42,13 @@ through the API. The diagram groups responsibilities, not separate services.
 | HTTP | [`server/api.ts`](../server/api.ts) authenticates API requests, handles routes and serves `web/dist`; [`API.md`](../API.md) describes the contract |
 | Dispatch | [`server/dispatch.ts`](../server/dispatch.ts) assembles prompts and attachments, selects a base and requests an agent session |
 | Agent execution | [`server/worker.ts`](../server/worker.ts) defines `WorkerBackend`; [`server/omnigent.ts`](../server/omnigent.ts) implements it, including polling, event normalization, Antigravity's unattended launch args ([ADR 0014](adr/0014-antigravity-permission-bypass.md)), and passive local `agy` status verification via [`server/antigravity-status.ts`](../server/antigravity-status.ts) ([ADR 0024](adr/0024-antigravity-local-status-probe.md)) |
-| Inbox lifecycle | [`server/capture.ts`](../server/capture.ts) turns backend events and agent reports into actionable items, runs bounded automatic retries for stopped sessions ([`server/stopped-retry.ts`](../server/stopped-retry.ts), [ADR 0016](adr/0016-stopped-agent-retry-policy.md)) and handles completion/fallbacks |
-| PR lifecycle | [`server/pr.ts`](../server/pr.ts) discovers and refreshes task PRs, computes readiness, classifies observe-only risk triage ([`server/pr-triage.ts`](../server/pr-triage.ts), [ADR 0019](adr/0019-pr-risk-triage-observe-only.md)), tests a done report's claims against the PR's checks and changed paths ([`server/claim-check.ts`](../server/claim-check.ts), display only), and returns comments, conflicts and failing CI checks to agents |
+| Inbox lifecycle | [`server/capture.ts`](../server/capture.ts) turns backend events and agent reports into actionable items, runs bounded automatic retries for stopped sessions ([`server/stopped-retry.ts`](../server/stopped-retry.ts), [ADR 0016](adr/0016-stopped-agent-retry-policy.md)), parks temporary quota caps and resumes them on provider headroom ([`server/usage.ts`](../server/usage.ts), [ADR 0035](adr/0035-quota-aware-pause-and-auto-resume.md)) and handles completion/fallbacks |
+| PR lifecycle | [`server/pr.ts`](../server/pr.ts) discovers and refreshes task PRs, computes readiness, classifies observe-only risk triage ([`server/pr-triage.ts`](../server/pr-triage.ts), [ADR 0019](adr/0019-pr-risk-triage-observe-only.md)), tracks an observe-only CI recurrence readout per head ([`server/pr-ci-recurrence.ts`](../server/pr-ci-recurrence.ts), [Liza study](superpowers/specs/2026-11-30-liza-corral-study.md)), tests a done report's claims against the PR's checks and changed paths ([`server/claim-check.ts`](../server/claim-check.ts), display only), and returns comments, conflicts and failing CI checks to agents |
 | Platform listing | [`server/pulls.ts`](../server/pulls.ts) lists GitHub/GitLab PRs; [`server/repos.ts`](../server/repos.ts) handles git repositories; subprocesses use [`server/exec.ts`](../server/exec.ts) |
-| Jira and epics | [`server/jira.ts`](../server/jira.ts) handles Jira HTTP; [`server/jira-status.ts`](../server/jira-status.ts) advances lifecycle stages; [`server/epic.ts`](../server/epic.ts) syncs epic metadata, Jira child tickets (`epic_tickets`) and dependency links without creating Corral tasks ([ADR 0018](adr/0018-epic-agent-creates-tasks.md)); [`server/epic-orchestration.ts`](../server/epic-orchestration.ts) coordinates epic launch; [`server/epic-agent.ts`](../server/epic-agent.ts) runs opted-in autonomous epic implementation cycles with workspace memory in `.corral/epic-<key>-memory.md` ([ADR 0017](adr/0017-epic-autonomous-agent.md)) and operates real Corral tasks (creating, launching/dispatching, instructing, checking PRs and moving statuses) via Corral's HTTP API ([ADR 0020](adr/0020-epic-agent-operates-corral-tasks.md)) |
+| Jira and epics | [`server/jira.ts`](../server/jira.ts) handles Jira HTTP; [`server/jira-status.ts`](../server/jira-status.ts) advances lifecycle stages; [`server/epic.ts`](../server/epic.ts) syncs epic metadata, Jira child tickets (`epic_tickets`) and dependency links without creating Corral tasks ([ADR 0018](adr/0018-epic-agent-creates-tasks.md)); [`server/epic-orchestration.ts`](../server/epic-orchestration.ts) coordinates epic launch; [`server/epic-agent.ts`](../server/epic-agent.ts) runs opted-in autonomous epic implementation cycles with workspace memory in `.corral/epic-<key>-memory.md` ([ADR 0017](adr/0017-epic-autonomous-agent.md)) and operates real Corral tasks (creating, launching/dispatching, instructing, checking PRs and moving statuses) via Corral's HTTP API ([ADR 0020](adr/0020-epic-agent-operates-corral-tasks.md)); a cycle that flags clarifications, problems, missing specs or fails raises one deduplicated `escalation` inbox item whose reply becomes the next cycle's one-time instruction ([ADR 0032](adr/0032-epic-agent-inbox-escalation.md)) [`server/epic-cap.ts`](../server/epic-cap.ts) counts the epic's running tasks and refuses a launch past `maxConcurrentTasks`, and [`server/epic-usage.ts`](../server/epic-usage.ts) rolls spend up per epic (child tasks exact by worktree, agent cycles estimated from the working directory and each cycle window) ([ADR 0036](adr/0036-epic-agent-concurrency-and-usage.md)) |
 | Persistence | [`server/db.ts`](../server/db.ts) owns schema, migrations and queries; [`server/task-events.ts`](../server/task-events.ts) records task history |
 | Merging tasks | [`server/task-merge.ts`](../server/task-merge.ts) validates a merge, builds the deterministic digest of the absorbed tasks and writes it into the merged task's description at creation (no LLM call, no dispatch-time injection), then links and archives the sources ([ADR 0030](adr/0030-merge-tasks-into-one.md)) |
+| Fork and tangent | [`server/task-fork.ts`](../server/task-fork.ts) builds a fork's prompt (a second `code` task branched from the source's own branch, with its description and handoff) and a tangent's (a read-only `ops` task on the source's worktree or folder), links both back to the source and writes the prompt into the new task's description at creation; `skills/tangent.md` is the tangent's dispatch convention ([ADR 0034](adr/0034-fork-task-and-tangent-side-thread.md)) |
 | Agent instructions | [`skills/`](../skills) holds injected conventions; [`docs/prompts.md`](prompts.md) registers file-based and inline prompts |
 | KPI monitoring | [`server/kpi.ts`](../server/kpi.ts) schedules opted-in, independent KPI analysis cycles, collects typed evidence from worker outcomes, keeps a bounded report memory, the measurement history and an optional goal baseline in SQLite and a per-KPI note in the working directory ([ADR 0005](adr/0005-kpi-scheduling-and-memory.md), [ADR 0008](adr/0008-kpi-memory-file.md)); a cycle's agent comes from a configured favorite and an arbitrary working directory ([ADR 0007](adr/0007-kpi-favorite-and-working-directory.md)) |
 | KPI artifacts | [`server/kpi-artifact.ts`](../server/kpi-artifact.ts) turns saved KPI reports into a private Claude artifact request with the sections chosen on the page; it dispatches an `ops` task so the URL comes back through the inbox ([ADR 0013](adr/0013-kpi-status-artifacts.md)) |
@@ -68,7 +69,10 @@ when a concrete change needs a narrower responsibility.
 
 1. The API stores a task, or imports it from Jira, or creates one that merges
    earlier tasks on the same topic: that merge summarizes each absorbed task in
-   the new description, and the absorbed rows become archived sources.
+   the new description, and the absorbed rows become archived sources. A fork or
+   a tangent is created the same way, from an existing task: the fork branches
+   from that task's own branch, the tangent reads its worktree read-only, and
+   both carry the new prompt in their description from creation.
    Dispatch assembles its prompt, convention files, optional reviewer command,
    settings, and attachments.
 2. `dispatchTask` asks `WorkerBackend.start` for a session. For a code task,
@@ -85,6 +89,8 @@ when a concrete change needs a narrower responsibility.
 5. A reported or discovered PR enters the refresh loop. Reviews and conflicts
    are sent to the agent for another turn. Refreshing a task does not mean it
    is ready: `prReady` evaluates its current checks, threads and mergeability.
+   Named GitHub checks that fail on three distinct observed heads add a
+   readout to the PR item; it is evidence for the human, not a retry trigger.
 6. A fresh PR stays orange until automated reviews pass. Green means ready for
    human review. Human approval determines the separate ready-to-merge label.
    Merging completes the task and archives its items; Corral does not merge it.
@@ -150,6 +156,9 @@ changes also require a restart; a web build is served on the next request.
 These constraints define the current personal deployment scope.
 
 ## Evidence and future changes
+
+The [Liza study](superpowers/specs/2026-11-30-liza-corral-study.md) examines
+repeated CI failures, PR handoffs, and review practices for Corral.
 
 [`server/test/core.test.ts`](../server/test/core.test.ts) exercises dispatch,
 readiness and capture using temporary databases and a fake backend.

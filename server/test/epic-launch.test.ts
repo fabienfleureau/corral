@@ -175,6 +175,8 @@ test("epic launch and dispatch run tasks with the epic's designated favorite con
     db.insertRepo(workRepo);
     db.insertRepo(homeRepo);
     db.insertEpic({ id: "e", jira_key: "E-1", title: "E", description: "", error: null, favorite_name: "WorkFav", repo_path: workDir, synced_ms: now, created_ms: now });
+    // This test is about the conf a launch inherits, not the concurrency cap (ADR 0032).
+    db.stmt("INSERT INTO epic_agents (epic_id, settings) VALUES (?, ?)").run("e", JSON.stringify({ maxConcurrentTasks: 10 }));
 
     const makeTask = (id: string, over: Partial<Task> = {}): Task => ({
       id, title: `${id} t`, prompt: "work", kind: "code", repo_path: workDir, target: "", target_state: "suggested",
@@ -322,6 +324,8 @@ test("epic ticket launch: pick repo (and favorite/target) to create and dispatch
     db.insertRepo(workRepo);
     db.insertRepo(homeRepo);
     db.insertEpic({ id: "e", jira_key: "E-100", title: "Epic", description: "", error: null, favorite_name: "WorkFav", repo_path: workDir, synced_ms: now, created_ms: now });
+    // Several dispatched tasks here; the cap has its own test (ADR 0032).
+    db.stmt("INSERT INTO epic_agents (epic_id, settings) VALUES (?, ?)").run("e", JSON.stringify({ maxConcurrentTasks: 10 }));
 
     // Prerequisite task E-101 with PR ready and branch feat/e1 in workDir.
     db.insertTask({

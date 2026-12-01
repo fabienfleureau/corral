@@ -1,6 +1,7 @@
 import { Db } from "../server/db.ts";
 import type { Favorite } from "../server/favorites.ts";
 import { prItemBody, type PrInfo } from "../server/pr.ts";
+import type { PrCheckRecurrence } from "../server/pr-ci-recurrence.ts";
 import { classifyPrTriage } from "../server/pr-triage.ts";
 import { STOPPED_RETRY_PIVOT_MS } from "../server/improvement-metrics.ts";
 import { STOPPED_ESCALATED_METRIC } from "../server/stopped-retry.ts";
@@ -10,6 +11,9 @@ import type { TaskEvent } from "../server/task-events.ts";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+
+/** Worktree of the seeded epic's dispatched task: the epic rollup's task spend. */
+export const SCREENSHOT_EPIC_WORKTREE = "/sample/worktrees/ex-102";
 
 /** Written by scripts/capture-screenshot.sh so the Markdown-path link has a file. */
 export const SCREENSHOT_MARKDOWN_PATH = "/tmp/corral-screenshot-plan.md";
@@ -37,6 +41,9 @@ export function seedScreenshotData(db: Db): void {
     // The task behind the auto-captured question: its closing message carries
     // Markdown, which must render as prose and not as a raw code block.
     { id: "sample-stopped-task", title: "Investigate proposed KPI improvement", status: "dispatched", target: "claude", model: null, reasoning: null },
+    // A task parked on a temporary provider quota: it stays under In progress
+    // with the paused badge instead of reading as a stopped run (ADR 0035).
+    { id: "sample-quota-paused", title: "Backfill the invoice export", status: "dispatched", target: "claude", model: null, reasoning: null },
     // A task whose label nearly matches a done one: the row shows the probable-repeat link.
     { id: "sample-repeat", title: "Update the project documentation again", status: "open", target: "codex", model: null, reasoning: null, repeat_of: "sample-done" },
     // A task archived (wrong repo) and recreated with the same label: the new row links its retry.
@@ -89,6 +96,34 @@ export function seedScreenshotData(db: Db): void {
     status: "open", terminal_address: null, exit_code: null,
     merged_from: JSON.stringify(mergeSources.map((source) => source.id)),
     created_ms: now - 14 * 60_000, updated_ms: now - 14 * 60_000,
+  });
+
+  // A deliberate reminder on a running task (ADR 0035): the row shows it and
+  // the overflow menu offers to change or clear it.
+  db.updateTask("sample-running", {
+    reminder_until_ms: Date.now() + 3 * 3_600_000,
+    reminder_note: "Check the review comments after the deploy",
+    reminder_count: 1,
+  }, false);
+  // A fork and a tangent on the running task: the two workflow actions, with
+  // their relation badges on the rows they produced.
+  db.insertTask({
+    id: "sample-fork", title: "Fork: Add keyboard navigation", kind: "code",
+    prompt: "Take a different implementation of \"Add keyboard navigation\" on its own branch and open one pull request.",
+    repo_path: "/sample/example-project", target: "codex", target_state: "suggested",
+    base_branch: "corral/keyboard-navigation-b4c0cc", branch: null, worktree_path: null, assignee: null,
+    jira_key: null, jira_url: null, jira_parent_key: null, pr_url: null, pr_meta: null,
+    forked_from: "sample-running", status: "open", terminal_address: null, exit_code: null,
+    created_ms: now - 55_000, updated_ms: now - 55_000,
+  });
+  db.insertTask({
+    id: "sample-tangent", title: "Tangent: Add keyboard navigation — does the focus trap already handle Escape?", kind: "ops",
+    prompt: "Does the focus trap already handle Escape?\n\n## Side question on \"Add keyboard navigation\"",
+    repo_path: "/sample/example-project", target: "claude", target_state: "confirmed",
+    base_branch: null, branch: null, worktree_path: null, assignee: null,
+    jira_key: null, jira_url: null, jira_parent_key: null, pr_url: null, pr_meta: null,
+    tangent_of: "sample-running", status: "open", terminal_address: null, exit_code: null,
+    created_ms: now - 50_000, updated_ms: now - 50_000,
   });
 
   db.insertSessionCleanupRun({
@@ -211,11 +246,14 @@ function seedAgentRuns(db: Db, now: number): void {
     { task_id: "sample-spec", address: "fixture-session-stopped", agent: "claude", last_status: "idle" },
     { task_id: "sample-stopped-task", address: "fixture-session-stopped-2", agent: "claude", last_status: "idle" },
     { task_id: "sample-epic-EX-102", address: "fixture-session-blocked", agent: "codex", last_status: "blocked" },
+    // Parked on a quota cap, probed again in three hours (ADR 0035).
+    { task_id: "sample-quota-paused", address: "fixture-session-quota", agent: "claude", last_status: "error" },
   ];
   for (const run of runs) {
     db.updateTask(run.task_id, { terminal_address: run.address }, false);
     db.upsertTerminal({ ...run, name: null, last_turn: 3, updated_ms: now });
   }
+  db.setTerminalPause("fixture-session-quota", "quota", Date.now() + 3 * 3_600_000);
 }
 
 /** Defined KPIs with a report, so the KPI page shows the two-column layout. */
@@ -264,16 +302,16 @@ export function seedKpis(db: Db, now: number): void {
 export function seedEpic(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
   db.insertEpic({ id: "sample-epic", jira_key: "EX-100", title: "Widget sizes across the platform", description: "Design v1", error: null,
     favorite_name: "Careful review", repo_path: "/sample/example-project", synced_ms: now, created_ms: now - 86_400_000 });
-  const rows: { key: string; title: string; status: Task["status"]; repo: string; branch?: string; pr?: string; jiraStatus?: string }[] = [
+  const rows: { key: string; title: string; status: Task["status"]; repo: string; branch?: string; pr?: string; jiraStatus?: string; worktree?: string }[] = [
     { key: "EX-101", title: "Add a size field to the widget API", status: "done", repo: "/sample/example-project", branch: "feat/widget-size-api", pr: "https://gitlab.com/example/platform/-/merge_requests/31" },
-    { key: "EX-102", title: "Store widget sizes", status: "dispatched", repo: "/sample/example-project", branch: "feat/widget-size-store", pr: "https://gitlab.com/example/platform/-/merge_requests/32" },
+    { key: "EX-102", title: "Store widget sizes", status: "dispatched", repo: "/sample/example-project", branch: "feat/widget-size-store", pr: "https://gitlab.com/example/platform/-/merge_requests/32", worktree: SCREENSHOT_EPIC_WORKTREE },
     { key: "EX-103", title: "Show the size in the console", status: "open", repo: "/sample/side-project" },
     { key: "EX-104", title: "Document widget sizes", status: "open", repo: "/sample/example-project" },
     { key: "EX-105", title: "Keep legacy size labels in sync", status: "open", repo: "/sample/example-project", jiraStatus: "Killed" },
   ];
   rows.forEach((r, i) => db.insertTask({
     id: `sample-epic-${r.key}`, title: `${r.key} ${r.title}`, prompt: r.title, repo_path: r.repo, target: "claude", target_state: "confirmed",
-    base_branch: null, branch: r.branch ?? null, worktree_path: null, assignee: null, jira_key: r.key, jira_url: `https://jira.example.com/browse/${r.key}`,
+    base_branch: null, branch: r.branch ?? null, worktree_path: r.worktree ?? null, assignee: null, jira_key: r.key, jira_url: `https://jira.example.com/browse/${r.key}`,
     jira_parent_key: "EX-100", jira_status: r.jiraStatus ?? null, pr_url: r.pr ?? null, pr_meta: null, status: r.status, terminal_address: null, exit_code: null,
     created_ms: now - (10 - i) * 60_000, updated_ms: now - (10 - i) * 60_000, epic_id: "sample-epic",
   }));
@@ -341,6 +379,9 @@ export function seedEpic(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
     favorite: "Careful review",
     intervalHours: 24,
     context: "Use millimetres everywhere; keep legacy size labels read-only during migration.",
+    escalation: "blockers_only",
+    // One running task fills the cap: the Epic page shows the queue instead of a launch.
+    maxConcurrentTasks: 1,
   };
   const agentReport = {
     summary: "Implemented the widget storage layer and verified the API + storage flow end-to-end.\n\n- **2 of 4** discovered steps are complete\n- Waiting on a clarification before updating the console form",
@@ -380,6 +421,47 @@ export function seedEpic(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
     VALUES (?, ?, 'complete', ?, ?, ?)`).run(
     "sample-epic", JSON.stringify(agentSettings), JSON.stringify(agentReport), now, now,
   );
+  // The last cycle flagged a clarification, so the epic has an inbox escalation
+  // waiting: the item the human answers instead of opening the Epic page.
+  const escalationItem: Item = {
+    id: "sample-epic-escalation", kind: "escalation", status: "open", title: "Epic EX-100 needs an answer",
+    summary: "1 clarification · 1 problem · 1 missing spec",
+    body: [
+      "**EX-100 · Widget sizes across the platform**",
+      "",
+      `The cycle that finished ${new Date(now).toISOString().slice(0, 16).replace("T", " ")} UTC reported 1 clarification · 1 problem · 1 missing spec and 2/4 steps done.`,
+      "",
+      "## Clarifications needed",
+      "",
+      "- Should the console accept decimal millimetres (e.g. `12.5 mm`) or whole integers only?",
+      "",
+      "## Problems & blockers",
+      "",
+      "- `side-project` console build failed on an unrelated Node 20 lockfile check; needs lockfile refresh before the UI PR.",
+      "",
+      "## Missing specs & info",
+      "",
+      "- Design v2 specifies millimetres but does not define minimum/maximum allowed values or rounding rules.",
+      "",
+      "---",
+      "Reply here to answer: your reply becomes the next cycle's one-time instruction and starts it. Standing constraints belong in the epic agent's persistent context on the Epic page.",
+    ].join("\n"),
+    context: "", options: null, ready: 1, handling: 0,
+    source_ref: "epic-agent:sample-epic", task_id: null, structured: 1,
+    created_ms: now, updated_ms: now, resolved_ms: null, snooze_until_ms: null,
+  };
+  db.insertItem(escalationItem);
+  // Coordinator cycle windows over the synthetic usage logs, which are written
+  // relative to the real clock (seedScreenshotUsage), so the Epic and Usage
+  // pages show cycle spend next to child task spend.
+  for (const hoursAgo of [24, 72]) {
+    db.insertEpicAgentCycle({
+      id: `sample-epic-cycle-${hoursAgo}`,
+      epic_id: "sample-epic",
+      started_ms: Date.now() - hoursAgo * 3_600_000 - 1_800_000,
+      finished_ms: Date.now() - hoursAgo * 3_600_000 + 1_800_000,
+    });
+  }
 }
 
 export function seedMultiRepo(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
@@ -555,6 +637,19 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
     threads: [{ id: "note-1", author: "reviewer", body: "Please cover the concurrent refresh case." }],
   });
   const workTriage = classifyPrTriage(workPr);
+  // A named check that failed on three distinct heads: the observe-only PR
+  // item readout from the Liza study's first experiment.
+  const workRecurrence: PrCheckRecurrence = {
+    episode: "name:unit-tests|b1a9e4c",
+    key: "name:unit-tests",
+    name: "unit-tests",
+    shas: ["b1a9e4c", "7d0f2ab", "e53c981"],
+    urls: [
+      "https://github.com/example/project/actions/runs/101",
+      "https://github.com/example/project/actions/runs/102",
+      "https://github.com/example/project/actions/runs/103",
+    ],
+  };
   const items: Item[] = [
     {
       id: "sample-pr-ready",
@@ -581,7 +676,7 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
       status: "open",
       title: "PR needs work: fix(auth): refresh expired session tokens",
       summary: "1 unresolved review comment, 1 failing check",
-      body: prItemBody(workPr, workTriage),
+      body: prItemBody(workPr, workTriage, workRecurrence),
       context: "",
       options: null,
       ready: 0,
@@ -629,6 +724,33 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
       updated_ms: now - 30_000,
       resolved_ms: null,
       snooze_until_ms: null,
+      // A deliberate reminder that came due: the row says so instead of
+      // looking like a fresh question.
+      reminder_until_ms: now - 60_000,
+      reminder_note: "Waiting on the platform team's shortcut decision",
+      reminder_count: 1,
+    },
+    {
+      id: "sample-wait",
+      kind: "wait",
+      status: "open",
+      title: "Waiting for the staging deploy to finish",
+      summary: "Check the deploy before the next cycle",
+      body: "The agent parked this work until the staging deploy finishes instead of polling it.",
+      context: "",
+      options: null,
+      ready: 1,
+      source_ref: null,
+      task_id: null,
+      structured: 1,
+      created_ms: now - 4 * 60 * 60_000,
+      updated_ms: now - 4 * 60 * 60_000,
+      resolved_ms: null,
+      snooze_until_ms: null,
+      // Future, so the item waits under Snoozed until it is due.
+      reminder_until_ms: Date.now() + 4 * 3_600_000,
+      reminder_note: "Check the deploy before the next cycle",
+      reminder_count: 1,
     },
     {
       id: "sample-stopped-question",
@@ -719,6 +841,20 @@ export function seedScreenshotUsage(home: string): void {
         }));
       }
     }
+  }
+  // A child task of the seeded epic runs in its own worktree: exact rollup spend.
+  for (let call = 0; call < 3; call++) {
+    lines.push(JSON.stringify({
+      type: "assistant",
+      requestId: `fixture-epic-task-${call}`,
+      cwd: SCREENSHOT_EPIC_WORKTREE,
+      timestamp: new Date(now - 2 * 86_400_000 - call * 3_600_000).toISOString(),
+      message: {
+        id: `msg-epic-task-${call}`,
+        model: "claude-opus-5-5",
+        usage: { input_tokens: 4_000 + call * 500, output_tokens: 6_000, cache_read_input_tokens: 9_000 },
+      },
+    }));
   }
   writeFileSync(join(dir, "usage.jsonl"), lines.join("\n") + "\n");
 

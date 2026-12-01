@@ -143,6 +143,23 @@ test("a task without a session or a known status reads as unknown", () => {
   assert.equal(agentRunStatus(task("one"), [session("session-one", null, "unknown")], [terminal("session-one", null)]), "unknown");
 });
 
+test("a quota-parked session reads as paused, not stopped, and stays in progress", async () => {
+  const { inProgressInboxTasks } = await import("../../web/src/inbox-selection.ts");
+  const now = Date.now();
+  const paused = { ...terminal("session-one", "error"), paused_reason: "quota", paused_until_ms: now + 60_000 } as TrackedTerminal;
+  const dispatched = { ...task("one"), status: "dispatched" } as Task;
+  assert.equal(agentRunStatus(dispatched, [], [paused], now), "paused");
+  // A session that started working again wins over the marker.
+  assert.equal(agentRunStatus(dispatched, [session("session-one", "working")], [paused], now), "running");
+  assert.deepEqual(inProgressInboxTasks([dispatched], [], [], [paused]).map((t) => t.id), ["one"], "a parked task is still in progress");
+  // Without a marker the same terminal is a plain stopped run.
+  assert.equal(agentRunStatus(dispatched, [], [terminal("session-one", "error")], now), "stopped");
+  assert.deepEqual(inProgressInboxTasks([dispatched], [], [], [terminal("session-one", "error")]), []);
+  // A marker whose probe is long past does not hide a stopped run forever.
+  const stale = { ...terminal("session-one", "error"), paused_reason: "quota", paused_until_ms: now - 3600_000 } as TrackedTerminal;
+  assert.equal(agentRunStatus(dispatched, [], [stale], now), "stopped");
+});
+
 test("a session with no terminal address is matched by task id", () => {
   const noAddress = task("one", null);
   assert.equal(agentRunStatus(noAddress, [{ ...session("other", "working"), task_id: "one" }], []), "running");

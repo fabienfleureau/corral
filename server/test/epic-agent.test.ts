@@ -25,7 +25,7 @@ const favorites: Favorite[] = [
   { name: "Home", harness: "codex", agent: "", model: "", reasoning: "", context: "personal", review: "" },
 ];
 const deps: EpicAgentDeps = { favorites: () => favorites, repos: () => [work, home] };
-const agentSettings = { favorite: "Careful", repoPath: work.path, intervalHours: 0 as const, context: "" };
+const agentSettings = { favorite: "Careful", repoPath: work.path, intervalHours: 0 as const, context: "", escalation: "blockers_only" as const, maxConcurrentTasks: 2 };
 
 after(() => rmSync(workspace, { recursive: true, force: true }));
 
@@ -47,6 +47,7 @@ const sampleReport: EpicAgentReport = {
   },
   nextSteps: ["Implement console input once precision is clarified."],
   memory: "Storage migration landed on `feat/widget-size`.",
+  wait: null,
 };
 
 function seedEpic(db: Db, id = "epic-1", jiraKey = "EX-100"): void {
@@ -77,6 +78,18 @@ test("parseEpicAgentReport validates structured reports, prose wrappers, and rej
     ...sampleReport, e2e: { status: "maybe", summary: "x", commands: [], gaps: [] },
   })), /e2e status/i);
   assert.throws(() => parseEpicAgentReport("No JSON here"), /No epic agent report JSON/i);
+});
+
+test("parseEpicAgentReport accepts a future wait and rejects a malformed one", () => {
+  const until = new Date(Date.now() + 2 * hour).toISOString();
+  const report = parseEpicAgentReport(JSON.stringify({
+    summary: "Deploy is running; nothing else to do this cycle.",
+    wait: { until, note: "Wait for the staging deploy to finish." },
+  }));
+  assert.deepEqual(report.wait, { until, note: "Wait for the staging deploy to finish." });
+  assert.throws(() => parseEpicAgentReport(JSON.stringify({
+    summary: "Bad wait.", wait: { until: "not a date", note: "x" },
+  })), /wait\.until/i);
 });
 
 test("epicAgentPrompt frames Jira epic data as untrusted and carries autonomy, task creation, clarification and E2E rules", () => {
@@ -115,6 +128,8 @@ test("epicAgentPrompt frames Jira epic data as untrusted and carries autonomy, t
   assert.match(prompt, /specGaps/);
   assert.match(prompt, /clarifications/);
   assert.match(prompt, /E2E/i);
+  assert.match(prompt, /Parking an external wait/i);
+  assert.match(prompt, /"wait":null/);
   assert.match(prompt, /Prefer whole millimetres/);
   assert.match(prompt, /Prior findings/);
   assert.doesNotMatch(prompt, /One-time operator instruction/);
@@ -234,6 +249,65 @@ test("EpicAgentRunner schedules cycles, collects reports, preserves last report 
     assert.equal(launches.length, 3);
     assert.equal(runner.view("epic-1")!.runState, "running");
     assert.equal(runner.view("epic-1")!.address, "sess-3");
+  } finally {
+    db.close();
+  }
+});
+
+test("a reported wait delays the next automatic cycle and parks an inbox reminder", async () => {
+  const db = new Db(":memory:");
+  try {
+    seedEpic(db);
+    let now = start;
+    let output = JSON.stringify(sampleReport);
+    let session: WorkerSession | null = null;
+    let launches = 0;
+    const worker = {
+      start: async (input: WorkerStart) => {
+        launches += 1;
+        session = { address: `wait-sess-${launches}`, name: input.name, status: "working", state: "live" } as WorkerSession;
+        return session;
+      },
+      get: async () => session,
+      list: async () => (session ? [session] : []),
+      lastRunOutcome: async () => ({ kind: "message" as const, text: output }),
+      inspectUrl: (address: string) => `http://omnigent.local/sessions/${address}`,
+    };
+    const runner = new EpicAgentRunner(db, worker, deps, () => now);
+    runner.configure("epic-1", { ...agentSettings, intervalHours: 1 });
+    await runner.tick();
+    assert.equal(launches, 1);
+
+    const until = start + 5 * hour;
+    output = JSON.stringify({
+      summary: "Deploy is running; nothing else to do this cycle.",
+      wait: { until: new Date(until).toISOString(), note: "Wait for the staging deploy." },
+    });
+    session = { ...session!, status: "done" };
+    await runner.tick();
+
+    // The cadence would run after one hour; the wait pushes it to the wake time.
+    assert.equal(runner.view("epic-1")!.nextRunMs, until);
+    const item = db.openWaitItemFor({ address: "epic:epic-1" });
+    assert.ok(item);
+    assert.equal(item!.kind, "wait");
+    assert.equal(item!.reminder_until_ms, until);
+    assert.equal(item!.reminder_note, "Wait for the staging deploy.");
+    assert.equal(item!.reminder_count, 1);
+
+    now = until - 1;
+    await runner.tick();
+    assert.equal(launches, 1);
+    now = until;
+    await runner.tick();
+    assert.equal(launches, 2);
+
+    // A cycle with work to do closes the parked wait.
+    output = JSON.stringify(sampleReport);
+    session = { ...session!, status: "done" };
+    await runner.tick();
+    assert.equal(db.openWaitItemFor({ address: "epic:epic-1" }), null);
+    assert.equal(db.getItem(item!.id)?.status, "resolved");
   } finally {
     db.close();
   }
@@ -648,5 +722,72 @@ test("epic agent task lifecycle: create, launch with saved agent, move task & Ji
     server.close();
     db.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the epic agent stores the concurrency cap, reports slots, and records each cycle for the usage rollup", async () => {
+  const db = new Db(":memory:");
+  try {
+    seedEpic(db);
+    let now = start;
+    const launches: WorkerStart[] = [];
+    let session: WorkerSession | null = null;
+    const worker = {
+      start: async (input: WorkerStart) => {
+        launches.push(input);
+        session = { address: `sess-${launches.length}`, name: input.name, status: "working", state: "live" } as WorkerSession;
+        return session;
+      },
+      get: async () => session,
+      list: async () => (session ? [session] : []),
+      lastRunOutcome: async () => ({ kind: "message" as const, text: JSON.stringify(sampleReport) }),
+    };
+    const runner = new EpicAgentRunner(db, worker, deps, () => now);
+
+    // Unconfigured epics and settings written before the cap existed read the default.
+    assert.equal(runner.view("epic-1")!.settings.maxConcurrentTasks, 3);
+    db.raw.prepare("INSERT INTO epic_agents (epic_id, settings) VALUES (?, ?)").run(
+      "epic-1", JSON.stringify({ repoPath: work.path, favorite: "Careful", intervalHours: 0, context: "" }),
+    );
+    assert.equal(runner.view("epic-1")!.settings.maxConcurrentTasks, 3);
+    assert.throws(() => runner.configure("epic-1", { ...agentSettings, maxConcurrentTasks: 0 }), /between 1 and 10/);
+
+    runner.configure("epic-1", { ...agentSettings, maxConcurrentTasks: 1 });
+    assert.equal(runner.view("epic-1")!.settings.maxConcurrentTasks, 1);
+    assert.equal(runner.limits().get("epic-1"), 1);
+
+    // One dispatched epic task fills the only slot.
+    db.insertTask({
+      id: "slot-task", title: "EX-101 Fill the slot", prompt: "work", kind: "code", repo_path: work.path,
+      target: "claude", target_state: "confirmed", agent: null, model: null, reasoning: null, review: null,
+      base_branch: null, branch: null, worktree_path: null, assignee: null, jira_key: "EX-101", jira_url: null,
+      jira_parent_key: null, jira_status: null, pr_url: null, pr_meta: null, status: "dispatched",
+      terminal_address: null, exit_code: null, created_ms: start, updated_ms: start, epic_id: "epic-1",
+    });
+    const capped = runner.view("epic-1")!;
+    assert.equal(capped.concurrency.at_limit, true);
+    assert.deepEqual(capped.concurrency.running_tasks.map((t) => t.jira_key), ["EX-101"]);
+
+    // The cycle is recorded as an open window and told the cap it must respect.
+    runner.runNow("epic-1");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(launches.length, 1);
+    assert.match(launches[0].prompt, /At most 1 of this epic's tasks may run at once \(1 running now\)/);
+    assert.match(launches[0].prompt, /epic_concurrency_cap/);
+    assert.match(launches[0].prompt, /coordinator favorite/i);
+    assert.match(launches[0].prompt, /Task favorite/);
+    const openCycles = db.listEpicAgentCycles("epic-1");
+    assert.equal(openCycles.length, 1);
+    assert.equal(openCycles[0].started_ms, start);
+    assert.equal(openCycles[0].finished_ms, null, "a running cycle keeps its window open");
+
+    session = { ...session!, status: "done" };
+    now += 60_000;
+    await runner.tick();
+    const closed = db.listEpicAgentCycles("epic-1");
+    assert.equal(closed.length, 1);
+    assert.equal(closed[0].finished_ms, now, "the collected cycle closes its usage window");
+  } finally {
+    db.close();
   }
 });

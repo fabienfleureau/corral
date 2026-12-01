@@ -17,6 +17,7 @@ import type { JiraClient, JiraIssue } from "./jira.ts";
 import { syncJiraStage } from "./jira-status.ts";
 import { syncEpic } from "./epic.ts";
 import { EpicAgentRunner } from "./epic-agent.ts";
+import { epicIdFromEscalationRef } from "../shared/epic-agent.ts";
 import { applyEpicFavoriteToOpenTasks, createEpicAgentTask, createEpicRequestTask, createTaskFromEpicTicket, EpicRequestError, resolveAgentRepoPath, resolveEpicFavorite, resolveEpicLaunchOptions, resolveTaskPatch, saveEpicRequestSettings, type EpicAgentTaskInput, type EpicRequestSettings } from "./epic-request.ts";
 import { orchestrationPrompt } from "./epic-orchestration.ts";
 import { archiveEpicLaunchItems, epicSummary, epicViews, stackEpicTaskOnPrerequisite } from "./epic-graph.ts";
@@ -45,7 +46,9 @@ import { cachedPulls, platformRateLimits, refreshPulls } from "./pulls.ts";
 import type { EpicLink, EpicTicket, Item, Repo, Task } from "./types.ts";
 import { PR_URL_RE, taskLabel } from "./types.ts";
 import { PlanConflictError, PlanDeliveryError, PlanError, approvePlan, isDirectory, listTaskPlanRevisions, requestPlanChanges, validatePlanReviewInput, validateSubtasks } from "./multi-repo.ts";
-import { DEFAULT_PRICES, USAGE_RANGES, UsageScanner, attachQuotaPredictions, buildReport, claudeQuota, codexQuota, defaultSources, GoQuotaCache, type AgentQuota, type UsageRange } from "./usage.ts";
+import { DEFAULT_PRICES, USAGE_RANGES, UsageScanner, attachQuotaPredictions, buildReport, claudeQuota, codexQuota, defaultSources, GoQuotaCache, usageSince, type AgentQuota, type UsageRange } from "./usage.ts";
+import { DEFAULT_MAX_CONCURRENT_TASKS, epicCapMessage, epicConcurrency } from "./epic-cap.ts";
+import { epicUsageRows } from "./epic-usage.ts";
 import { GoogleQuotaCache } from "./google-quota.ts";
 import { SHIPPED_CATALOG, mergeCatalog, parseCatalog } from "./model-catalog.ts";
 import { PrAdditionsCache } from "./usage-pr.ts";
@@ -59,6 +62,7 @@ import { cleanupFinishedTask } from "./worktree-cleanup.ts";
 import { reviewQuestionClosed, reviewReplied } from "./review-outcome.ts";
 import { findRepeatOf, findRetryOf, RETRY_WINDOW_MS } from "./repeat.ts";
 import { defaultMergeTitle, mergePrompt, mergeSources, mergedIntoMessage, MergeError } from "./task-merge.ts";
+import { forkTask, ForkError, tangentTask } from "./task-fork.ts";
 
 /** The skills prompt carries more evidence than a summary: allow a longer assistant call. */
 export const SKILLS_ANALYSIS_TIMEOUT_MS = 300_000;
@@ -78,6 +82,24 @@ function dailyInterval(startText: string | null, endText: string | null): { star
   const start = Number(startText), end = Number(endText);
   if (!startText || !endText || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end - start > 90_000_000) return null;
   return { start, end };
+}
+
+const REMINDER_MAX_AHEAD_MS = 5 * 365 * 86_400_000;
+
+/** A reminder time from epoch milliseconds or an ISO timestamp, or null when
+ *  it is malformed, in the past, or absurdly far ahead. */
+function reminderTime(value: unknown): number | null {
+  const ms = typeof value === "number"
+    ? value
+    : typeof value === "string" && value.trim()
+      ? Date.parse(value)
+      : Number.NaN;
+  const now = Date.now();
+  return Number.isSafeInteger(ms) && ms > now && ms <= now + REMINDER_MAX_AHEAD_MS ? ms : null;
+}
+
+function reminderNote(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, 500) : null;
 }
 
 export interface AppState {
@@ -379,6 +401,19 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     json(res, reply.status ?? 200, reply.body);
   });
 
+  const epicAgents = state.epicAgents ??= new EpicAgentRunner(state.db, state.backend, {
+    favorites: () => state.cfg.favorites ?? [],
+    repos: () => state.db.listRepos(),
+    agents: () => Object.keys(state.cfg.agents ?? {}),
+    corralUrl: () => `http://${state.cfg.host}:${state.cfg.port}`,
+    corralToken: () => state.cfg.token,
+    onUpdate: (epicId) => {
+      const epic = state.db.getEpic(epicId);
+      if (epic) state.hub.broadcast("epic.updated", epic);
+    },
+    onItem: (item, created) => state.hub.broadcast(created ? "item.created" : "item.updated", item),
+  });
+
   // ---- items (inbox) ----
   on("GET", "/api/items", (_req, res, { url }) => {
     const status = url.searchParams.get("status") ?? undefined;
@@ -391,6 +426,21 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     if (!item) return json(res, 404, { error: "item not found" });
     const { text = "", permission, content } = (body ?? {}) as { text?: string; permission?: string; content?: unknown };
     if (typeof text !== "string" || (!text.trim() && !permission && content === undefined)) return json(res, 400, { error: "text or answers required" });
+    if (item.kind === "escalation") {
+      // No terminal: the answer is the epic agent's next one-time instruction.
+      const epicId = epicIdFromEscalationRef(item.source_ref);
+      if (!epicId) return json(res, 409, { error: "this escalation is not linked to an epic" });
+      if (permission || content !== undefined) return json(res, 400, { error: "reply with text to answer an epic escalation" });
+      try { epicAgents.answer(epicId, text); }
+      catch (err) { return json(res, 409, { error: (err as Error).message }); }
+      const replyBody = `${item.body}\n\n**Reply:** ${text.trim()}`;
+      state.db.updateItem(item.id, { status: "resolved", resolved_ms: Date.now(), snooze_until_ms: null, body: replyBody, decision: null, next_step: null });
+      state.db.reward("inbox", item.id);
+      state.db.recordMetric("item.replied", item.id, { epic_id: epicId });
+      const answered = state.db.getItem(item.id);
+      state.hub.broadcast("item.updated", answered);
+      return json(res, 200, { ok: true, epic_id: epicId, item: answered });
+    }
     if ((permission || content !== undefined || item.elicitation) && item.status !== "open") return json(res, 409, { error: "item is not open" });
     const address = item.source_ref ?? (item.task_id ? state.db.getTask(item.task_id)?.terminal_address : null);
     if (!address) return json(res, 409, { error: "no terminal linked to this item" });
@@ -500,6 +550,27 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     state.db.snoozeItem(params.id, until);
     state.db.recordMetric("item.snoozed", params.id, { until_ms: until });
     const updated = state.db.getItem(params.id);
+    state.hub.broadcast("item.updated", updated);
+    json(res, 200, updated);
+  });
+
+  // A deliberate reminder (custom time + optional note): it hides the item like
+  // a snooze but is not a procrastination, so it does not count as one (ADR 0033).
+  on("POST", "/api/items/:id/remind", (req, res, { body, params }) => {
+    const item = state.db.getItem(params.id);
+    if (!item) return json(res, 404, { error: "item not found" });
+    const b = (body ?? {}) as { until_ms?: unknown; note?: unknown };
+    if (b.until_ms === null) {
+      state.db.remindItem(item.id, null, null);
+      const cleared = state.db.getItem(item.id);
+      state.hub.broadcast("item.updated", cleared);
+      return json(res, 200, cleared);
+    }
+    const until = reminderTime(b.until_ms);
+    if (until === null) return json(res, 400, { error: "until_ms must be a future epoch time or ISO timestamp" });
+    state.db.remindItem(item.id, until, reminderNote(b.note));
+    state.db.recordMetric("item.reminded", item.id, { until_ms: until });
+    const updated = state.db.getItem(item.id);
     state.hub.broadcast("item.updated", updated);
     json(res, 200, updated);
   });
@@ -699,9 +770,108 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     json(res, 200, { task: created, merged: sources.map((source) => source.id) });
   });
 
+  // A second attempt at the same work: a new code task in the same repository,
+  // branched from this task's own branch, carrying its description and latest
+  // handoff (server/task-fork.ts). It opens its own PR; the source is untouched.
+  on("POST", "/api/tasks/:id/fork", (_req, res, { body, params }) => {
+    const source = state.db.getTask(params.id);
+    if (!source) return json(res, 404, { error: "task not found" });
+    let task: Task;
+    try {
+      task = forkTask(source, (body ?? {}) as Record<string, unknown>);
+    } catch (err) {
+      if (err instanceof ForkError) return json(res, err.status, { error: err.message });
+      return json(res, 500, { error: String(err) });
+    }
+    state.db.insertTaskWithAttachments(task, []);
+    state.db.reward("task", task.id);
+    state.db.recordMetric("task.created", task.id, { source: "fork", forked_from: source.id });
+    logTaskEvent(state.db, task.id, "created", `Forked from "${oneLine(taskLabel(source), 80)}"`, {
+      source: "fork",
+      kind: "code",
+      repo: task.repo_path,
+      forked_from: source.id,
+      base_branch: task.base_branch,
+    });
+    logTaskEvent(state.db, source.id, "updated", `Forked into "${oneLine(task.title, 80)}"`, { forked_from: task.id });
+    state.hub.broadcast("task.updated", state.db.getTask(source.id));
+    const created = state.db.getTask(task.id) ?? task;
+    state.hub.broadcast("task.updated", created);
+    json(res, 200, { task: created });
+  });
+
+  // A side question asked next to this task: a read-only ops task on the same
+  // folder (or live worktree), answered in the inbox so the coding session's
+  // context stays on the code. Dispatched right away unless `dispatch: false`.
+  on("POST", "/api/tasks/:id/tangent", async (_req, res, { body, params }) => {
+    const source = state.db.getTask(params.id);
+    if (!source) return json(res, 404, { error: "task not found" });
+    const input = (body ?? {}) as Record<string, unknown>;
+    let task: Task;
+    try {
+      task = tangentTask(source, input, isDirectory);
+    } catch (err) {
+      if (err instanceof ForkError) return json(res, err.status, { error: err.message });
+      return json(res, 500, { error: String(err) });
+    }
+    state.db.insertTaskWithAttachments(task, []);
+    state.db.reward("task", task.id);
+    state.db.recordMetric("task.created", task.id, { source: "tangent", tangent_of: source.id });
+    logTaskEvent(state.db, task.id, "created", `Side question on "${oneLine(taskLabel(source), 80)}"`, {
+      source: "tangent",
+      kind: "ops",
+      repo: task.repo_path,
+      tangent_of: source.id,
+    });
+    logTaskEvent(state.db, source.id, "updated", `Tangent opened: "${oneLine(task.title, 80)}"`, { tangent_of: task.id });
+    // The answer has to reach the inbox, so the tangent runs without being asked
+    // to. A failed dispatch keeps the task: the human can start it by hand.
+    let dispatchError: string | null = null;
+    if (input.dispatch !== false) {
+      try {
+        await dispatchTask(state.db, state.cfg, state.backend, task, task.target || "claude", {
+          useWorktree: false,
+          model: task.model ?? null,
+          reasoning: task.reasoning ?? null,
+          agent: task.agent ?? null,
+          jira: state.jira ?? null,
+        });
+      } catch (err) {
+        dispatchError = String(err instanceof Error ? err.message : err);
+      }
+    }
+    state.hub.broadcast("task.updated", state.db.getTask(source.id));
+    const created = state.db.getTask(task.id) ?? task;
+    state.hub.broadcast("task.updated", created);
+    json(res, 200, { task: created, dispatch_error: dispatchError });
+  });
+
   on("GET", "/api/tasks/:id/attachments", (_req, res, { params }) => {
     if (!state.db.getTask(params.id)) return json(res, 404, { error: "task not found" });
     json(res, 200, state.db.listTaskAttachments(params.id));
+  });
+
+  // Task-level reminder: the same deliberate wake-up as an inbox item, with a
+  // note, tracked apart from the inbox snooze count (ADR 0033).
+  on("POST", "/api/tasks/:id/remind", (req, res, { body, params }) => {
+    const task = state.db.getTask(params.id);
+    if (!task) return json(res, 404, { error: "task not found" });
+    const b = (body ?? {}) as { until_ms?: unknown; note?: unknown };
+    if (b.until_ms === null) {
+      state.db.remindTask(task.id, null, null);
+      const cleared = state.db.getTask(task.id);
+      state.hub.broadcast("task.updated", cleared);
+      return json(res, 200, cleared);
+    }
+    const until = reminderTime(b.until_ms);
+    if (until === null) return json(res, 400, { error: "until_ms must be a future epoch time or ISO timestamp" });
+    const note = reminderNote(b.note);
+    state.db.remindTask(task.id, until, note);
+    state.db.recordMetric("task.reminded", task.id, { until_ms: until });
+    logTaskEvent(state.db, task.id, "updated", `Reminder set for ${new Date(until).toISOString()}${note ? `: ${oneLine(note, 100)}` : ""}`);
+    const updated = state.db.getTask(task.id);
+    state.hub.broadcast("task.updated", updated);
+    json(res, 200, updated);
   });
 
   on("PATCH", "/api/tasks/:id", async (req, res, { body, params }) => {
@@ -1029,6 +1199,10 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       options?: string[];
       contract?: string;
       subtasks?: unknown;
+      /** Wait reports (kind "wait"): when to surface the parked work, and why. */
+      until_ms?: unknown;
+      wake_at?: unknown;
+      note?: unknown;
     };
     if (b.kind === "plan") {
       const planBody = body as { subtasks?: unknown; contract?: string };
@@ -1052,6 +1226,21 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       }
     }
     if (!b?.title || !b?.body) return json(res, 400, { error: "title and body required" });
+    // A parked wait: the agent stops instead of idling or polling, and Corral
+    // surfaces the item (and the task's reminder) at the chosen time.
+    if (b.kind === "wait") {
+      const until = reminderTime(b.until_ms ?? b.wake_at);
+      if (until === null) return json(res, 400, { error: "a wait report needs a future until_ms or wake_at" });
+      const item = await state.capture.createStructuredWait({
+        taskId: b.task_id ?? null,
+        terminal: b.terminal ?? null,
+        title: b.title,
+        body: b.body,
+        untilMs: until,
+        note: reminderNote(b.note) ?? "",
+      });
+      return json(res, 200, item);
+    }
     const item = await state.capture.createStructuredQuestion({
       kind: b.kind ?? "question",
       taskId: b.task_id ?? null,
@@ -1064,12 +1253,21 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
   });
 
   // ---- sessions (live agent sessions) ----
-  on("GET", "/api/sessions", async (_req, res) => {
-    let sessions: Awaited<ReturnType<WorkerBackend["list"]>> = [];
+  // `state=all` also returns the sessions the backend already archived: without
+  // it the page only ever sees the live set, so older sessions are unreachable.
+  // The default stays live-only because the sidebar counts poll this route.
+  on("GET", "/api/sessions", async (_req, res, { url }) => {
+    const stateFilter = url.searchParams.get("state") ?? "live";
+    if (stateFilter !== "live" && stateFilter !== "all") return json(res, 400, { error: "state must be live or all" });
+    let sessions: Awaited<ReturnType<WorkerBackend["list"]>> | null = null;
     try {
-      sessions = await withDeadline(state.backend.list(), BACKEND_LIST_MS, []);
+      sessions = await withDeadline(state.backend.list({ includeFinished: stateFilter === "all" }), BACKEND_LIST_MS, null);
     } catch {
-      /* backend unreachable: report from the db alone */
+      /* backend unreachable: answered below */
+    }
+    if (sessions === null) {
+      // An empty list would read as "no sessions yet" and hide the failure.
+      return json(res, 504, { error: "the agent backend did not answer — the session list is unavailable, try again in a moment" });
     }
     const terminalTaskByAddress = sessions.some((s) => !s.task_id)
       ? new Map(state.db.listTerminals().map((t) => [t.address, t.task_id]))
@@ -1245,19 +1443,19 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     }
   });
 
-  const epicAgents = state.epicAgents ??= new EpicAgentRunner(state.db, state.backend, {
-    favorites: () => state.cfg.favorites ?? [],
-    repos: () => state.db.listRepos(),
-    agents: () => Object.keys(state.cfg.agents ?? {}),
-    corralUrl: () => `http://${state.cfg.host}:${state.cfg.port}`,
-    corralToken: () => state.cfg.token,
-    onUpdate: (epicId) => {
-      const epic = state.db.getEpic(epicId);
-      if (epic) state.hub.broadcast("epic.updated", epic);
-    },
-  });
-
   // ---- epics ----
+  // Concurrency guardrail: a launch past the epic's cap is refused with a queue
+  // signal instead of starting another session (ADR 0036).
+  const epicCap = (epicId: string) =>
+    epicConcurrency(state.db.listEpicTasks(epicId), epicAgents.limits().get(epicId) ?? DEFAULT_MAX_CONCURRENT_TASKS);
+
+  /** Effective cap for every epic: its saved setting, else the default. */
+  const epicLimits = () => {
+    const limits = epicAgents.limits();
+    for (const epic of state.db.listEpics()) if (!limits.has(epic.id)) limits.set(epic.id, DEFAULT_MAX_CONCURRENT_TASKS);
+    return limits;
+  };
+
   const epicDetail = (id: string) => {
     const epic = state.db.getEpic(id);
     if (!epic) return null;
@@ -1503,6 +1701,11 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     if (!view) return json(res, 404, { error: "ticket not in epic" });
     if (view.state !== "ready") return json(res, 409, { error: `ticket is ${view.state}, only ready tickets can be launched` });
 
+    const concurrency = epicCap(epic.id);
+    if (concurrency.at_limit) {
+      return json(res, 409, { error: epicCapMessage(concurrency), epic_concurrency_cap: true, concurrency });
+    }
+
     const repos = state.db.listRepos();
     let repoPath: string;
     let conf: ReturnType<typeof resolveEpicLaunchOptions>;
@@ -1580,6 +1783,10 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     ).find((v) => v.has_task && v.task.id === params.taskId);
     if (!view) return json(res, 404, { error: "task not in epic" });
     if (view.state !== "ready") return json(res, 409, { error: `task is ${view.state}, only ready tasks can be launched` });
+    const concurrency = epicCap(epic.id);
+    if (concurrency.at_limit) {
+      return json(res, 409, { error: epicCapMessage(concurrency), epic_concurrency_cap: true, concurrency });
+    }
     const task = view.task;
 
     const repos = state.db.listRepos();
@@ -1872,20 +2079,59 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     if (!USAGE_RANGES.includes(raw as UsageRange)) return json(res, 400, { error: `range must be one of ${USAGE_RANGES.join(", ")}` });
     const scanner = (state.usage ??= new UsageScanner(defaultSources()));
     const tasks = state.db.listTasks();
+    const prices = { ...DEFAULT_PRICES, ...(state.cfg.usage?.prices ?? {}) };
     const prAdditions = (state.prAdditions ??= new PrAdditionsCache()).get(tasks, url.searchParams.get("refresh") === "1");
     void scanner.refresh(url.searchParams.get("refresh") === "1").catch(() => undefined);
+    const report = buildReport({
+      records: scanner.records(),
+      tasks,
+      worktrees: state.db.listTaskWorktrees(),
+      prices,
+      range: raw as UsageRange,
+      scanning: scanner.scanning,
+    });
     json(
       res,
       200,
-      { ...buildReport({
-        records: scanner.records(),
-        tasks,
-        worktrees: state.db.listTaskWorktrees(),
-        prices:{ ...DEFAULT_PRICES, ...(state.cfg.usage?.prices ?? {}) },
-        range: raw as UsageRange,
-        scanning: scanner.scanning,
-      }), pr_additions: prAdditions },
+      {
+        ...report,
+        // Epic rollup: exact for child tasks, estimated for agent cycles (ADR 0036).
+        by_epic: epicUsageRows({
+          records: scanner.records(),
+          tasks,
+          worktrees: state.db.listTaskWorktrees(),
+          epics: state.db.listEpics().map((epic) => ({
+            id: epic.id, jira_key: epic.jira_key, title: epic.title, repo_path: epic.repo_path ?? "",
+          })),
+          cycles: state.db.listEpicAgentCycles(),
+          prices,
+          since_ms: report.since_ms,
+          limits: epicLimits(),
+        }).filter((row) => row.total.calls > 0 || row.running_tasks > 0),
+        pr_additions: prAdditions,
+      },
     );
+  });
+
+  // One epic's spend, for the rollup card on the Epic page.
+  on("GET", "/api/epics/:id/usage", (_req, res, { params, url }) => {
+    const epic = state.db.getEpic(params.id);
+    if (!epic) return json(res, 404, { error: "epic not found" });
+    const raw = url.searchParams.get("range") ?? "7d";
+    if (!USAGE_RANGES.includes(raw as UsageRange)) return json(res, 400, { error: `range must be one of ${USAGE_RANGES.join(", ")}` });
+    const scanner = (state.usage ??= new UsageScanner(defaultSources()));
+    void scanner.refresh(url.searchParams.get("refresh") === "1").catch(() => undefined);
+    const row = epicUsageRows({
+      records: scanner.records(),
+      tasks: state.db.listTasks(),
+      worktrees: state.db.listTaskWorktrees(),
+      epics: [{ id: epic.id, jira_key: epic.jira_key, title: epic.title, repo_path: epic.repo_path ?? "" }],
+      cycles: state.db.listEpicAgentCycles(epic.id),
+      prices: { ...DEFAULT_PRICES, ...(state.cfg.usage?.prices ?? {}) },
+      since_ms: usageSince(raw as UsageRange),
+      limits: epicLimits(),
+    });
+    json(res, 200, { range: raw, since_ms: usageSince(raw as UsageRange), generated_ms: Date.now(), scanning: scanner.scanning, epic: row[0] });
   });
 
   // Quota has its own endpoint: Google can need ~10s to boot a language server,

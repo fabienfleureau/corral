@@ -148,9 +148,9 @@ test("a claim the PR contradicts is shown on the item and never changes the gate
 }));
 
 test("prItemBody lists each claim mismatch once, above the PR link", () => {
-  const body = prItemBody(pr(), null, ["the report says tests pass, but 1 check fails"]);
+  const body = prItemBody(pr(), null, null, ["the report says tests pass, but 1 check fails"]);
   assert.match(body, /\| Claim vs evidence \| 1 mismatch \|/);
   assert.match(body, /> \*\*claim vs evidence\*\* — the report says tests pass, but 1 check fails/);
   assert.ok(body.indexOf("claim vs evidence") < body.indexOf("PR: https://"));
-  assert.equal(prItemBody(pr(), null, []).includes("Claim vs evidence"), false);
+  assert.equal(prItemBody(pr(), null, null, []).includes("Claim vs evidence"), false);
 });

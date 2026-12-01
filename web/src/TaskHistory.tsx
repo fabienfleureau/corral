@@ -14,6 +14,7 @@ import { detailRows, KIND_LABELS, taskHistoryMarkdown } from "./redacted-export"
 import type { Task, TaskEvent, TaskEventKind } from "./types";
 import { errText, formatTs } from "./util";
 import { Spinner } from "./ui";
+import { ReminderDialog } from "./ReminderDialog";
 
 const ICONS: Record<TaskEventKind, ReactNode> = {
   created: (
@@ -207,11 +208,21 @@ export function useTaskHistory(taskId: string, title: string, version = 0) {
   return { show, dialog };
 }
 
-/** History and description copy stay behind one overflow button on task rows. */
-export function TaskActionsMenu({ task, version = 0, disabled = false }: { task: Task; version?: number; disabled?: boolean }) {
+/** History, description copy, fork and tangent stay behind one overflow button
+ *  on task rows. The two workflow actions open dialogs the page owns. */
+export function TaskActionsMenu({ task, version = 0, disabled = false, onFork, onTangent }: {
+  task: Task;
+  version?: number;
+  disabled?: boolean;
+  /** Open the fork dialog for this task (a second attempt on its own branch). */
+  onFork?: (task: Task) => void;
+  /** Open the tangent dialog for this task (a read-only side question). */
+  onTangent?: (task: Task) => void;
+}) {
   const title = task.title || task.prompt.trim().split("\n")[0] || "Untitled task";
   const { show, dialog } = useTaskHistory(task.id, title, version);
   const { copy, status } = useMarkdownCopy(task.prompt);
+  const [reminderOpen, setReminderOpen] = useState(false);
   return (
     <>
       <ActionsMenu
@@ -220,9 +231,27 @@ export function TaskActionsMenu({ task, version = 0, disabled = false }: { task:
         items={[
           { label: "History", onSelect: show, title: "Every recorded event on this task" },
           { label: "Copy description", onSelect: copy, title: "Copy the task description as markdown", disabled: !task.prompt.trim() },
+          { label: "Remind me…", onSelect: () => setReminderOpen(true), title: "Get a wake-up at a time you choose; not counted as a snooze" },
+          ...(onFork
+            ? [{ label: "Fork task…", onSelect: () => onFork(task), title: "Start a second attempt on its own branch and PR, in a sibling worktree" }]
+            : []),
+          ...(onTangent
+            ? [{ label: "Ask a tangent…", onSelect: () => onTangent(task), title: "Ask a side question in a read-only task: the answer arrives in the inbox, the coding session is left alone" }]
+            : []),
         ]}
       />
       <ActionStatus>{status}</ActionStatus>
+      {reminderOpen ? (
+        <ReminderDialog
+          kind="task"
+          id={task.id}
+          title={title}
+          untilMs={task.reminder_until_ms ?? null}
+          note={task.reminder_note ?? null}
+          onSaved={() => undefined}
+          onClose={() => setReminderOpen(false)}
+        />
+      ) : null}
       {dialog}
     </>
   );
