@@ -210,7 +210,7 @@ test("formatQuotaPrediction, quotaPredictionDetail, willHit, and quotaAriaLabel 
   assert.match(quotaAriaLabel(gauge), /Hits in ~2d \(~125% pace\)/);
 });
 
-test("GET /api/usage/quota scans Codex session logs on first call", async () => {
+test("GET /api/usage/quota triggers the Codex log scan without waiting for it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "corral-sidebar-quota-"));
   const codexDir = join(dir, "codex");
   mkdirSync(codexDir, { recursive: true });
@@ -229,6 +229,7 @@ test("GET /api/usage/quota scans Codex session logs on first call", async () => 
     }) + "\n",
   );
   const db = new Db(join(dir, "corral.db"));
+  const scanner = new UsageScanner({ claudeDir: join(dir, "claude"), codexDir, claudeQuotaDir: join(dir, "cc") });
   const server = createHttpServer({
     db,
     cfg: { token: "test", port: 0, host: "127.0.0.1", agents: {}, assistant: [], workspaceRoots: [], omnigent: { baseUrl: "" }, jira: { baseUrl: "", email: "", token: "", jql: "" } } as never,
@@ -236,19 +237,26 @@ test("GET /api/usage/quota scans Codex session logs on first call", async () => 
     jira: { configured: false } as never,
     capture: {} as never,
     hub: { emit() {}, subscribe() { return () => {}; } } as never,
-    usage: new UsageScanner({ claudeDir: join(dir, "claude"), codexDir, claudeQuotaDir: join(dir, "cc") }),
+    usage: scanner,
     goQuota: new GoQuotaCache({ fetchQuota: async () => emptyGoQuota("none") }),
     googleQuota: new GoogleQuotaCache({ fetchQuota: async () => emptyGoogleQuota("none") }),
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as { port: number };
-  try {
+  const readQuota = async () => {
     const res = await fetch(`http://127.0.0.1:${port}/api/usage/quota`, {
       headers: { Authorization: "Bearer test" },
     });
     assert.equal(res.status, 200);
-    const body = (await res.json()) as { quota: AgentQuota[] };
-    const codex = body.quota.find((q) => q.agent === "codex");
+    return (await res.json()) as { quota: AgentQuota[]; scanning: boolean };
+  };
+  try {
+    // The scan runs in the background: the Codex card fills once it lands.
+    let codex = (await readQuota()).quota.find((q) => q.agent === "codex");
+    for (let i = 0; i < 40 && codex?.plan !== "Plus"; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      codex = (await readQuota()).quota.find((q) => q.agent === "codex");
+    }
     assert.ok(codex);
     assert.equal(codex.plan, "Plus");
     assert.equal(codex.windows.length, 1);

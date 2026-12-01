@@ -358,6 +358,8 @@ export class UsageScanner {
   private running: Promise<void> | null = null;
   private lastScan = 0;
   private opencodeRecords: UsageRecord[] = [];
+  /** OpenCode's records and the file fingerprint they were read at. */
+  private opencode: { fingerprint: string; records: UsageRecord[] } | null = null;
   ready = false;
   readonly sources: UsageSources;
 
@@ -382,8 +384,30 @@ export class UsageScanner {
     return !this.ready || this.running !== null;
   }
 
+  /** OpenCode's log is one SQLite database read synchronously with every
+   *  assistant message parsed, so a scan re-reads it only when the files behind
+   *  it changed (the WAL is where writes land between checkpoints). */
+  private readOpenCode(): UsageRecord[] {
+    const dir = this.sources.opencodeDir;
+    if (!dir) return [];
+    const fingerprint = ["", "-wal", "-shm"]
+      .map((suffix) => {
+        try {
+          const st = statSync(join(dir, `opencode.db${suffix}`));
+          return `${st.size}:${st.mtimeMs}`;
+        } catch {
+          return "-";
+        }
+      })
+      .join("|");
+    if (this.opencode?.fingerprint === fingerprint) return this.opencode.records;
+    const records = readOpenCode(dir);
+    this.opencode = { fingerprint, records };
+    return records;
+  }
+
   private async scan(): Promise<void> {
-    this.opencodeRecords = readOpenCode(this.sources.opencodeDir);
+    this.opencodeRecords = this.readOpenCode();
     const seen = new Set<string>();
     const jobs: [string, UsageAgent][] = [
       ...listJsonl(this.sources.claudeDir).map((p): [string, UsageAgent] => [p, "claude"]),

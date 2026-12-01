@@ -53,6 +53,28 @@ test("GET /api/usage answers without waiting for external quota sources", async 
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("GET /api/usage/quota answers without waiting for a slow log scan", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corral-quota-scan-"));
+  const state = stateWith(
+    dir,
+    new GoQuotaCache({ fetchQuota: async () => emptyGoQuota("Go is not connected.") }),
+    new GoogleQuotaCache({ fetchQuota: async () => emptyGoogleQuota("Antigravity is not running.") }),
+  );
+  // A cold scan re-reads hundreds of megabytes of local logs. The sidebar polls
+  // this endpoint on every page, so the answer must not wait for that pass.
+  state.usage!.refresh = never;
+  await withServer(state, async (base) => {
+    const started = Date.now();
+    const response = await fetch(`${base}/api/usage/quota`, { headers: { Authorization: "Bearer test" } });
+    const body = (await response.json()) as { scanning: boolean; quota: unknown[] };
+    assert.equal(response.status, 200);
+    assert.ok(Date.now() - started < 1000, "a slow log scan must not delay the quota answer");
+    assert.equal(body.scanning, true);
+    assert.equal(body.quota.length, 4);
+  });
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test("GET /api/usage/quota returns a card for every agent, with notes when sources are absent", async () => {
   const dir = mkdtempSync(join(tmpdir(), "corral-quota-api-"));
   const state = stateWith(
