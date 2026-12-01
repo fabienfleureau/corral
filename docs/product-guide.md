@@ -196,7 +196,12 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   the check, the abbreviated commits and the available run links. A confirmed
   pass clears the readout; it never changes readiness or the retry budget. This
   is the first experiment from the
-  [Liza study](superpowers/specs/2026-11-30-liza-corral-study.md). **Force
+  [Liza study](superpowers/specs/2026-11-30-liza-corral-study.md). The same
+  spirit applies to the agent's own words: when a done report claims something
+  the PR contradicts ("tests pass" with a red check, "docs only" with a code
+  change, "no new dependencies" with a lockfile bump), the item body shows a
+  `claim vs evidence` line. It is a display of facts Corral already holds and
+  never a gate reason. **Force
   refresh** re-checks one PR on demand. A merged PR completes its task and
   archives its items (see the **Archived** tab). An agent's done report does
   not complete a task whose PR is still open: the task stays in progress until

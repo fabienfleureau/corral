@@ -18,6 +18,7 @@ import { syncJiraStage, type JiraStage, type JiraTransitionGateway } from "./jir
 import { logTaskEvent, promptData } from "./task-events.ts";
 import { cleanupFinishedTask, cleanupTerminalWorktrees } from "./worktree-cleanup.ts";
 import { classifyPrTriage, formatTriageSummary, type PrTriage } from "./pr-triage.ts";
+import { claimWarnings, type ClaimId } from "./claim-check.ts";
 import { findRecurrence, formatCheckRecurrence, observeHead, type PrCheckRecurrence, type PrHeadChecks, type PrObservedCheck } from "./pr-ci-recurrence.ts";
 
 export interface PrThread {
@@ -98,7 +99,12 @@ export function prReviewLabel(pr: PrInfo): "ready for review" | "ready to merge"
   return pr.human_approvals?.length ? "ready to merge" : "ready for review";
 }
 
-export function prItemBody(pr: PrInfo, triage?: PrTriage | null, recurrence?: PrCheckRecurrence | null): string {
+export function prItemBody(
+  pr: PrInfo,
+  triage?: PrTriage | null,
+  recurrence?: PrCheckRecurrence | null,
+  claims?: readonly string[] | null,
+): string {
   const lines: string[] = [];
   const desc = pr.description.trim();
   if (desc) lines.push(desc.slice(0, 2000), "");
@@ -113,7 +119,11 @@ export function prItemBody(pr: PrInfo, triage?: PrTriage | null, recurrence?: Pr
     `| Mergeable | ${pr.mergeable ? pr.mergeable.toLowerCase() : "unknown"} |`,
     ...(triage ? [`| Review triage | ${formatTriageSummary(triage).replace(/[|\\]/g, "\\$&")} |`] : []),
     ...(recurrence ? [`| CI recurrence | ${formatCheckRecurrence(recurrence).replace(/[|\\]/g, "\\$&")} |`] : []),
+    ...(claims?.length ? [`| Claim vs evidence | ${claims.length} mismatch${claims.length === 1 ? "" : "es"} |`] : []),
     "",
+    // A mismatch between what the agent's done report claimed and what the PR
+    // shows. Facts only, and never a gate reason (observe-only).
+    ...(claims?.length ? [...claims.map((w) => `> **claim vs evidence** — ${w}`), ""] : []),
     `PR: ${pr.url}`,
   );
   return lines.join("\n");
@@ -637,6 +647,9 @@ interface PrMeta {
   /** readinessKey of the last "ready" event; cleared when the gate fails for
    *  a lasting reason. */
   ready_key?: string;
+  /** Checkable claims made by the last done report, kept so each sync can test
+   *  them against the PR as it stands now (claim-check.ts). */
+  claims?: ClaimId[];
 }
 
 /** One "ready" event per head commit and label: the same commit passing the
@@ -670,6 +683,13 @@ export function isPrSyncedTask(task: Pick<Task, "kind">): boolean {
 /** The agent reported done on this task while its PR may still be open. */
 export function doneReported(task: Pick<Task, "pr_meta">): boolean {
   return readMeta(task.pr_meta).done_reported_ms !== undefined;
+}
+
+/** Remember what a done report claimed about the PR, so the next sync can show
+ *  any claim the evidence contradicts. Bookkeeping, not task activity. */
+export function noteClaims(db: Db, taskId: string, claims: readonly ClaimId[]): void {
+  if (claims.length === 0) return;
+  patchMeta(db, taskId, { claims: [...new Set(claims)] }, false);
 }
 
 /** Remember a done report: the task stays in its status until its PR merges
@@ -833,6 +853,12 @@ export async function syncTaskPr(db: Db, hub: Hub, staleTask: Task, opts: SyncOp
   // failure signature (bounded per head SHA), in one message.
   const meta = readMeta(task.pr_meta);
   const triage = classifyPrTriage(pr, { repoPath: task.repo_path });
+  // What the agent's done report claimed, tested against this PR: display only.
+  const claims = claimWarnings(meta.claims ?? [], {
+    checks: pr.checks,
+    failed_checks: pr.failed_checks ?? null,
+    files: pr.changed_file_paths ?? null,
+  });
   const triageJson = JSON.stringify(triage);
   // Observe only: a named check failing on three distinct observed heads is
   // shown to the human. It never changes readiness or the agent's retry budget.
@@ -970,7 +996,7 @@ export async function syncTaskPr(db: Db, hub: Hub, staleTask: Task, opts: SyncOp
       status: shouldResolve ? doneStatus : "open",
       title,
       summary: ready && !shouldResolve ? readyStatus : reasons.join(", ") || "ready",
-      body: prItemBody(pr, triage, recurrence),
+      body: prItemBody(pr, triage, recurrence, claims),
       context: "",
       options: null,
       ready: shouldResolve ? 1 : ready ? 1 : 0,
@@ -1001,7 +1027,7 @@ export async function syncTaskPr(db: Db, hub: Hub, staleTask: Task, opts: SyncOp
   // Follow respawns so inbox replies reach the current session.
   const address = db.getTask(task.id)?.terminal_address ?? null;
   if (address && existing.source_ref !== address) patch.source_ref = address;
-  const body = prItemBody(pr, triage, recurrence);
+  const body = prItemBody(pr, triage, recurrence, claims);
   if (existing.body !== body) patch.body = body;
   if (existing.triage !== triageJson) patch.triage = triageJson;
   const summary = ready && !shouldResolve ? readyStatus : reasons.join(", ") || "ready";

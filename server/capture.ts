@@ -16,7 +16,8 @@ import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { JiraTransitionGateway } from "./jira-status.ts";
 import type { WorkerBackend, WorkerElicitation, WorkerEvent, WorkerRunOutcome, WorkerSession } from "./worker.ts";
-import { clearItemHandling, completeTask, doneReported, isPrSyncedTask, noteDoneReport, setItemHandling, syncTaskPr, type SyncOptions } from "./pr.ts";
+import { clearItemHandling, completeTask, doneReported, isPrSyncedTask, noteClaims, noteDoneReport, setItemHandling, syncTaskPr, type SyncOptions } from "./pr.ts";
+import { claimsInReport } from "./claim-check.ts";
 import { cleanupFinishedTask } from "./worktree-cleanup.ts";
 import { logTaskEvent, oneLine, promptData } from "./task-events.ts";
 import { PlanConflictError, planMarkdown, readSpec } from "./multi-repo.ts";
@@ -859,6 +860,9 @@ export class CaptureEngine {
           ? { handoff }
           : { status: "done", handoff, ...(task.status === "done" ? {} : { outcome: "reported" as const }) });
         if (hold) noteDoneReport(this.db, task.id);
+        // What the report claims stays on record so the PR sync can test it
+        // against the checks and changed paths (claim-check.ts).
+        noteClaims(this.db, task.id, claimsInReport(opts.body));
         reviewReportedDone(this.db, this.hub, task.id);
         this.resolveOpenQuestions({
           taskId: task.id,
