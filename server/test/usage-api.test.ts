@@ -62,7 +62,7 @@ test("GET /api/usage/quota answers without waiting for a slow log scan", async (
   );
   // A cold scan re-reads hundreds of megabytes of local logs. The sidebar polls
   // this endpoint on every page, so the answer must not wait for that pass.
-  state.usage!.refresh = never;
+  state.usage!.refresh = () => new Promise<void>((resolve) => setTimeout(resolve, 3_000));
   await withServer(state, async (base) => {
     const started = Date.now();
     const response = await fetch(`${base}/api/usage/quota`, { headers: { Authorization: "Bearer test" } });
