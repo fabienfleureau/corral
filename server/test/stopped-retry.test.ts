@@ -15,11 +15,14 @@ import {
   QUOTA_PAUSE_METRIC,
   STOPPED_ESCALATED_METRIC,
   classifyStoppedRun,
+  isContextFullError,
   isFatalStopError,
   isQuotaPauseError,
+  isSandboxPolicyError,
   quotaPausePrompt,
   quotaProbeDelayMs,
   resolveStoppedRetryConfig,
+  stoppedEscalationContent,
   stoppedRetryDelayMs,
   stoppedRetryPrompt,
 } from "../stopped-retry.ts";
@@ -957,4 +960,66 @@ test("PATCH task to archived and POST item archive cancel pending stopped-run re
     db.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("omnigent v0.24.0 sandbox-policy refusal and context-full errors classify as fatal and tailor escalation guidance", async () => {
+  for (const text of [
+    "Refused to launch: sandbox policy cannot be enforced on this host",
+    "Sandbox policy could not be enforced",
+    "Could not enforce sandbox on this host",
+    "Unsupported worker policy: inherited web_fetch confinement is disallowed",
+    "Invalid sandbox policy; set sandbox.type: none to opt out",
+  ]) {
+    assert.equal(isSandboxPolicyError(text), true, `expected sandbox error: ${text}`);
+    assert.equal(isFatalStopError(text), true, `expected fatal: ${text}`);
+    assert.equal(isQuotaPauseError(text), false, text);
+    assert.equal(classifyStoppedRun("error", { kind: "error", text }), "fatal", text);
+  }
+  for (const text of [
+    "continued_session_context_full: the session's context window is full",
+    "Prompt is too long for this model",
+    "context_length_exceeded",
+  ]) {
+    assert.equal(isContextFullError(text), true, `expected context-full error: ${text}`);
+    assert.equal(isFatalStopError(text), true, `expected fatal: ${text}`);
+    assert.equal(isQuotaPauseError(text), false, text);
+    assert.equal(classifyStoppedRun("error", { kind: "error", text }), "fatal", text);
+  }
+  assert.equal(isSandboxPolicyError("503 Service Unavailable"), false);
+  assert.equal(isContextFullError("503 Service Unavailable"), false);
+
+  const ctx = stoppedEscalationContent({
+    label: "Fix bug",
+    status: "error",
+    outcome: { kind: "error", text: "continued_session_context_full" },
+    category: "fatal",
+    attemptsUsed: 0,
+    maxTextLen: 500,
+  });
+  assert.equal(ctx.title, "Fix bug — run failed");
+  assert.match(ctx.body, /context window is full/i);
+  assert.match(ctx.body, /fork the task/i);
+  assert.doesNotMatch(ctx.body, /reply to resume it/i);
+
+  const sbx = stoppedEscalationContent({
+    label: "Fix bug",
+    status: "error",
+    outcome: { kind: "error", text: "Sandbox policy cannot be enforced" },
+    category: "fatal",
+    attemptsUsed: 0,
+    maxTextLen: 500,
+  });
+  assert.equal(sbx.title, "Fix bug — run failed");
+  assert.match(sbx.body, /sandbox policy could not be enforced/i);
+  assert.match(sbx.body, /sandbox\.type: none/);
+
+  const env = setup({ kind: "error", text: "Sandbox policy cannot be enforced on this host" });
+  try {
+    await env.emit("error");
+    await wait(25);
+    assert.equal(env.sent.length, 0, "no retry sent for sandbox policy refusal");
+    const item = env.db.openQuestionItemForTerminal("s1");
+    assert.ok(item, "inbox item created immediately");
+    assert.match(item.body, /sandbox policy could not be enforced/i);
+  } finally { env.close(); }
 });

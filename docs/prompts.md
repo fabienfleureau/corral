@@ -79,7 +79,9 @@ What each one is for:
   write a `## Handoff`, then POST `kind: "done"` to `/api/reports`; POST
   `kind: "question"` (with one-click `options`) only when genuinely blocked; POST
   `kind: "wait"` with `until_ms` (or an ISO `wake_at`) and a `note` to park work
-  that depends on an external event instead of idling or polling.
+  that depends on an external event instead of idling or polling — pairing it
+  with `sys_timer_set` (>= 2 minutes) when the agent can self-wake to re-check,
+  and omitting the timer when human action is needed.
 - **`ops.md`** — the no-PR convention for a task that uses a folder as context: carry out the request, do not branch, commit, push or open a PR, and report the result with a `## Handoff`.
 - **`tangent.md`** — the read-only side-question convention (a tangent task,
   `tangent_of` set): answer the question from the files, `path:line` references,

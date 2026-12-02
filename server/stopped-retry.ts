@@ -92,7 +92,21 @@ const FATAL_ERROR_PATTERNS: RegExp[] = [
   /\b(?:insufficient[ _-]?(?:balance|credits|funds|quota)|credit\s+balance|billing\s+(?:error|limit|disabled|account|quota))\b/i,
   /\bexceeded\s+your\s+current\s+quota\b/i,
   /\b(?:model[ _-]?not[ _-]?found|unknown\s+model|invalid\s+model)\b/i,
+];
+
+const CONTEXT_FULL_PATTERNS: RegExp[] = [
   /\b(?:context[ _-]?(?:length|window)[ _-]?exceeded|maximum\s+context\s+length)\b/i,
+  /\bcontinued_session_context_full\b/i,
+  /\bcontext\s+(?:window|limit)\s+(?:is\s+)?(?:full|reached|exhausted)\b/i,
+  /\bprompt\s+is\s+too\s+long\b/i,
+];
+
+const SANDBOX_POLICY_PATTERNS: RegExp[] = [
+  /\b(?:cannot|can't|could\s+not|couldn't|unable\s+to|refus(?:ed|ing)\s+to)\s+(?:enforce|prepare|start|launch)\b[^.\n]{0,80}\bsandbox\b/i,
+  /\bsandbox(?:ed)?\s+policy\b[^.\n]{0,80}\b(?:(?:cannot|could\s+not)\s+be\s+enforced|unenforceable|unsupported|rejected|refused|invalid|failed)\b/i,
+  /\b(?:unsupported|unenforceable|invalid)\s+(?:worker|sandbox|os)\s+polic(?:y|ies)\b/i,
+  /\binherited\s+web_fetch\s+confinement\b/i,
+  /\bsandbox\.type\s*:\s*none\b/i,
 ];
 
 /** Temporary provider caps: they clear on their own, so the task waits instead
@@ -109,12 +123,30 @@ const QUOTA_PAUSE_PATTERNS: RegExp[] = [
   /\btry\s+again\s+(?:later|in\s+\d)/i,
 ];
 
+/** True when the stop was caused by a full context window that cannot accept more turns. */
+export function isContextFullError(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return CONTEXT_FULL_PATTERNS.some((re) => re.test(trimmed));
+}
+
+/** True when the harness refused to start because its requested sandbox policy could not be enforced. */
+export function isSandboxPolicyError(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return SANDBOX_POLICY_PATTERNS.some((re) => re.test(trimmed));
+}
+
 /** True when retrying the same session cannot fix the failure (auth, billing,
- *  unsupported model, exhausted context). */
+ *  unsupported model, exhausted context, unenforceable sandbox policy). */
 export function isFatalStopError(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  return FATAL_ERROR_PATTERNS.some((re) => re.test(trimmed));
+  return (
+    FATAL_ERROR_PATTERNS.some((re) => re.test(trimmed)) ||
+    isContextFullError(trimmed) ||
+    isSandboxPolicyError(trimmed)
+  );
 }
 
 /** True when the stop is a temporary quota/rate-limit cap: waiting and probing
@@ -235,7 +267,11 @@ export function stoppedEscalationContent(opts: {
   }
   if (outcome?.kind === "error" || opts.status === "error") {
     const title = label ? `${label} — run failed` : "Agent run failed";
-    const lead = `**The run failed${retrySuffix}.** Fix the cause, then reply to resume it, or mark the task done.`;
+    const lead = isContextFullError(rawText)
+      ? "**The session's context window is full.** Replying to this session will fail again — fork the task (or start a fresh session with a handoff) to continue, or mark the task done."
+      : isSandboxPolicyError(rawText)
+        ? "**The harness refused to start because its sandbox policy could not be enforced.** Fix the sandbox configuration (or opt out with `sandbox.type: none`) before retrying, or mark the task done."
+        : `**The run failed${retrySuffix}.** Fix the cause, then reply to resume it, or mark the task done.`;
     const body = text ? `${lead}${sendNote}\n\n${text}` : `${lead}${sendNote}`;
     return { title, body };
   }

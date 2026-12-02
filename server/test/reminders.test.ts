@@ -219,3 +219,57 @@ test("the migration adds the reminder columns and backfills their counts", () =>
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("resuming a parked session clears an open wait item whether before or after reminder_until_ms", async () => {
+  for (const offsetMs of [HOUR, -60_000]) {
+    const db = new Db(":memory:");
+    const events: string[] = [];
+    const sent: string[] = [];
+    const fake = {
+      ...backend,
+      send: async (_a: string, text: string) => { sent.push(text); },
+      lastRunOutcome: async () => ({ kind: "message" as const, text: "Parked." }),
+    } as unknown as WorkerBackend;
+    const capture = new CaptureEngine(db, fake, { broadcast: (type) => { events.push(type); } }, null, null, {
+      stoppedRetry: { maxAttempts: 1, delaysSec: [0.005], silentStopAttempts: 1 },
+    });
+    try {
+      db.insertTask(task("t1", { terminal_address: "sess-1", status: "dispatched" }));
+      db.upsertTerminal({
+        address: "sess-1",
+        task_id: "t1",
+        name: null,
+        agent: "claude",
+        last_status: "working",
+        last_turn: 0,
+        updated_ms: Date.now(),
+      });
+      const waitItem = await capture.createStructuredWait({
+        taskId: "t1",
+        terminal: "sess-1",
+        title: "Waiting for CI",
+        body: "Timer set.",
+        untilMs: Date.now() + offsetMs,
+        note: "Check CI",
+      });
+      assert.equal(db.getTask("t1")?.reminder_note, "Check CI");
+
+      // Stopping while parked must not auto-nudge or escalate a stopped-run item.
+      await capture.handleEvent({ type: "status", address: "sess-1", task_id: "t1", status: "done" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(sent.length, 0);
+      assert.equal(db.openQuestionItemForTerminal("sess-1"), null);
+
+      events.length = 0;
+      await capture.handleEvent({ type: "status", address: "sess-1", task_id: "t1", status: "working" });
+      assert.equal(db.getItem(waitItem.id)?.status, "resolved");
+      assert.equal(db.getTask("t1")?.reminder_until_ms, null);
+      assert.equal(db.getTask("t1")?.reminder_note, null);
+      assert.ok(events.includes("item.updated"), `expected item.updated for offset ${offsetMs}`);
+      assert.ok(events.includes("task.updated"), `expected task.updated for offset ${offsetMs}`);
+    } finally {
+      capture.dispose();
+      db.close();
+    }
+  }
+});

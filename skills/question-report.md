@@ -73,6 +73,15 @@ Pick the time the wait should be over, not a polling interval. Use an ISO
 `wake_at` instead of `until_ms` if that is easier. Do not report a wait while
 there is still unblocked work you can do now.
 
+- **If you can re-check the outcome yourself later** (a deploy finishing, CI
+  running, a timed check) and `sys_timer_set` is available, **also** set a
+  durable `sys_timer_set` timer (>= 2 minutes) for that wake time before ending
+  your turn — omnigent will wake your session automatically and Corral will
+  clear the wait when you resume.
+- **If only the human can act or decide** (chasing a vendor, awaiting human
+  review), report `kind: "wait"` without setting a timer so Corral surfaces it
+  to the inbox when due.
+
 If `curl` is unavailable, just ask in your output and stop — Corral's fallback
 capture will pick you up when you go idle.
 

@@ -225,7 +225,10 @@ export class CaptureEngine {
       })
       : false;
     if (runEnded && taskId && isCurrentSession) clearItemHandling(this.db, this.hub, taskId);
-    if (runResumed) resumeSnoozedItems(this.db, this.hub, { taskId, address: e.address });
+    if (runResumed) {
+      resumeSnoozedItems(this.db, this.hub, { taskId, address: e.address });
+      this.resolveWaitItems({ address: e.address, taskId });
+    }
     if (status === "working" && taskId && isCurrentSession) setItemHandling(this.db, this.hub, taskId, true);
 
     if (blocked) {
@@ -1064,7 +1067,10 @@ export class CaptureEngine {
     const existing = this.db.openWaitItemFor(opts);
     if (!existing) return;
     this.db.updateItem(existing.id, { status: "resolved", resolved_ms: Date.now(), reminder_until_ms: null, reminder_note: null });
-    if (existing.task_id) this.db.remindTask(existing.task_id, null, null);
+    if (existing.task_id) {
+      this.db.remindTask(existing.task_id, null, null);
+      this.hub.broadcast("task.updated", this.db.getTask(existing.task_id));
+    }
     this.hub.broadcast("item.updated", this.db.getItem(existing.id));
   }
 
@@ -1230,11 +1236,16 @@ export function resumeSnoozedItems(
   if (snoozed.length === 0) return [];
   const updated: Item[] = [];
   let reopenTaskId: string | null = null;
+  const clearedTaskIds = new Set<string>();
   for (const item of snoozed) {
     if (item.kind === "pr") {
       db.updateItem(item.id, { handling: 1, snooze_until_ms: null, reminder_until_ms: null, reminder_note: null });
     } else {
       db.updateItem(item.id, { status: "resolved", resolved_ms: now, snooze_until_ms: null, reminder_until_ms: null, reminder_note: null });
+      if (item.kind === "wait" && item.task_id) {
+        db.remindTask(item.task_id, null, null);
+        clearedTaskIds.add(item.task_id);
+      }
     }
     if (item.task_id) reopenTaskId ??= item.task_id;
     const next = db.getItem(item.id);
@@ -1247,6 +1258,10 @@ export function resumeSnoozedItems(
   if (taskToReopen && taskToReopen.status === "done") {
     db.updateTask(taskToReopen.id, { status: "dispatched" });
     hub.broadcast("task.updated", db.getTask(taskToReopen.id));
+    clearedTaskIds.delete(taskToReopen.id);
+  }
+  for (const tid of clearedTaskIds) {
+    hub.broadcast("task.updated", db.getTask(tid));
   }
   return updated;
 }

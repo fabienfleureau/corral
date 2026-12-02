@@ -41,10 +41,11 @@ They are required when a change makes or revisits such a decision.
 | [0030](0030-merge-tasks-into-one.md) | Proposed | Merging several tasks into one new task that carries their work |
 | [0031](0031-inbox-item-recap-and-handoff.md) | Accepted | An item carries an agent recap of its thread and can be handed off as a dispatched task |
 | [0032](0032-epic-agent-inbox-escalation.md) | Proposed | Epic agent cycles escalate clarifications, problems, missing specs and failures to one deduplicated inbox item; the reply is the next cycle's instruction |
-| [0033](0033-task-level-reminders-and-agent-waits.md) | Proposed | Deliberate reminders on items and tasks, and agent wait reports that park work with a wake-up |
+| [0033](0033-task-level-reminders-and-agent-waits.md) | Proposed | Deliberate reminders on items and tasks, and agent wait reports that park work with a wake-up (self-waking refined by 0037) |
 | [0034](0034-fork-task-and-tangent-side-thread.md) | Proposed | Fork a task as a second attempt on its own branch; ask a tangent as a read-only side thread |
 | [0035](0035-quota-aware-pause-and-auto-resume.md) | Accepted | Temporary quota/rate limits park the task as paused_quota and auto-resume on headroom; auth/billing stays fatal |
 | [0036](0036-epic-agent-concurrency-and-usage.md) | Proposed | Epic agent concurrency cap on launches, and per-epic usage rollup with cycle spend estimated |
+| [0037](0037-self-waking-agent-waits.md) | Proposed | Self-waking agent waits pair `kind: "wait"` with omnigent's durable `sys_timer_set` and clear on resume |
 
 Records 0001 and 0002 predate this index and retain their original concise text.
 Their status here reflects the repository's existing product rules.
