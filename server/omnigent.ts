@@ -29,6 +29,8 @@ import type {
   WorkerModel,
   WorkerQuestion,
   WorkerRunOutcome,
+  WorkerTodo,
+  WorkerTodoStatus,
   ModelAvailability,
 } from "./worker.ts";
 
@@ -302,10 +304,50 @@ export interface OmnigentBackendOptions {
   antigravityActivity?: () => Promise<AntigravityActivitySnapshot>;
 }
 
+export function normalizeTodos(raw: unknown): WorkerTodo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: WorkerTodo[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as Record<string, unknown>;
+    const content = (str(e.content) ?? str(e.title) ?? str(e.text))?.trim();
+    if (!content) continue;
+    const rawStatus = (str(e.status) ?? "pending").toLowerCase();
+    let status: WorkerTodoStatus;
+    switch (rawStatus) {
+      case "completed":
+      case "done":
+        status = "completed";
+        break;
+      case "in_progress":
+      case "in-progress":
+      case "running":
+        status = "in_progress";
+        break;
+      case "failed":
+      case "error":
+        status = "failed";
+        break;
+      case "skipped":
+      case "cancelled":
+      case "canceled":
+        status = "skipped";
+        break;
+      default:
+        status = "pending";
+        break;
+    }
+    const activeForm = str(e.activeForm) ?? str(e.active_form);
+    out.push({ content, status, ...(activeForm ? { activeForm } : {}) });
+  }
+  return out;
+}
+
 export class OmnigentBackend implements WorkerBackend {
   name = "omnigent";
   private cfg: OmnigentConfig;
   private last = new Map<string, string>(); // address -> signature of status/elicitations
+  private lastTodos = new Map<string, string>(); // address -> JSON signature of todos
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false; // one tick at a time: an overlapping tick's stale view would emit false "finished"
   private subs = new Set<(e: WorkerEvent) => void>();
@@ -447,10 +489,12 @@ export class OmnigentBackend implements WorkerBackend {
     const elicitations = normalizeElicitations(raw.pending_elicitations ?? []);
     const pendingCount = num(raw.pending_elicitations_count) ?? elicitations.length;
     const live = str(raw.live_status) ?? str(raw.status) ?? null;
+    const todos = normalizeTodos(raw.todos);
     return {
       address: id,
       model: str(raw.llm_model),
       reasoning: str(raw.reasoning_effort),
+      ...(todos.length ? { todos } : {}),
       task_id: str(labels["corral.task"]) ?? this.taskIds.get(id) ?? null,
       name: str(raw.title) ?? str(raw.sub_agent_name),
       harness: str(labels["corral.harness"]) ?? null,
@@ -1039,12 +1083,15 @@ export class OmnigentBackend implements WorkerBackend {
     }
     const liveSessions = sessions.filter((s) => s.state !== "finished");
     for (const s of liveSessions) {
-      // Enrich blocked sessions with their elicitation payloads.
+      // Enrich blocked/working sessions with their elicitation payloads and todos.
       let elicitations: WorkerElicitation[] = [];
-      if (s.status === "blocked") {
+      let detail: Record<string, unknown> | null = null;
+      if (s.status === "blocked" || s.status === "working") {
         try {
-          const detail = await this.request<Record<string, unknown>>("GET", `/v1/sessions/${s.address}`);
-          elicitations = normalizeElicitations(detail.pending_elicitations ?? []);
+          detail = await this.request<Record<string, unknown>>("GET", `/v1/sessions/${s.address}`);
+          if (s.status === "blocked") {
+            elicitations = normalizeElicitations(detail.pending_elicitations ?? []);
+          }
         } catch {
           /* detail is best effort */
         }
@@ -1067,12 +1114,29 @@ export class OmnigentBackend implements WorkerBackend {
           parent: s.parent,
         });
       }
+      if (detail) {
+        const todos = normalizeTodos(detail.todos);
+        const todosSig = JSON.stringify(todos);
+        const prevTodos = this.lastTodos.get(s.address);
+        if (prevTodos !== todosSig) {
+          this.lastTodos.set(s.address, todosSig);
+          if (prevTodos !== undefined || todos.length > 0) {
+            this.emit({
+              type: "todos",
+              address: s.address,
+              task_id: s.task_id ?? this.taskIds.get(s.address) ?? null,
+              todos,
+            });
+          }
+        }
+      }
     }
     // Sessions we track that vanished (archived/deleted) count as finished.
     const seen = new Set(liveSessions.map((s) => s.address));
     for (const address of [...this.last.keys()]) {
       if (!seen.has(address)) {
         this.last.delete(address);
+        this.lastTodos.delete(address);
         this.emit({
           type: "finished",
           address,

@@ -1,5 +1,13 @@
 // Entity types — mirrors API.md exactly.
 
+export type SessionTodoStatus = "pending" | "in_progress" | "completed" | "failed" | "skipped";
+
+export type SessionTodo = {
+  content: string;
+  status: SessionTodoStatus;
+  activeForm?: string | null;
+};
+
 export type Task = {
   id: string;
   title: string;
@@ -19,6 +27,7 @@ export type Task = {
   reasoning: string | null;
   session_model: string | null;
   session_reasoning: string | null;
+  session_todos?: SessionTodo[];
   /** Files attached to the prompt (absent in a task just created). */
   attachment_count?: number;
   base_branch: string | null;
@@ -105,6 +114,7 @@ export type SessionInfo = {
   created_ms: number;
   updated_ms: number;
   exit_code: number | null;
+  todos?: SessionTodo[];
 };
 
 /** Last agent status Corral saw for an Omnigent session (GET /api/terminals). */

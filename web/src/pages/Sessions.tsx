@@ -12,6 +12,7 @@ import { api } from "../api";
 import type { SessionInfo } from "../types";
 import { errText, formatTs, timeAgo } from "../util";
 import { Spinner } from "../ui";
+import { SessionTodosPanel } from "../SessionTodos";
 
 const STATUS_LABEL: Record<string, string> = {
   working: "working",
@@ -291,6 +292,11 @@ export function SessionsPage({ eventVersion }: { eventVersion: number }) {
                             started {timeAgo(s.created_ms)}
                           </span>
                         </div>
+                        {s.todos?.length ? (
+                          <div className="session-todos-wrap">
+                            <SessionTodosPanel todos={s.todos} collapsible />
+                          </div>
+                        ) : null}
                       </div>
                       <div className="session-actions">
                         <button type="button" className="btn btn-primary" onClick={() => void open(s.address)} disabled={openBusy !== null}>

@@ -174,6 +174,14 @@ export class CaptureEngine {
           await this.onStatus(e);
           break;
         }
+        case "todos": {
+          const tracked = this.db.getTerminal(e.address);
+          const taskId = e.task_id ?? tracked?.task_id ?? null;
+          if (tracked || taskId) {
+            this.hub.broadcast("session.updated", { address: e.address, task_id: taskId });
+          }
+          break;
+        }
         case "finished": {
           await this.onFinished(e);
           break;
