@@ -1,3 +1,4 @@
+import { folderKey, type SpecFolderUse } from './spec-folder.ts';
 import type { AgentQuota, Repo, Task } from './types.ts';
 
 const statusOrder: Record<Task['status'], number> = { open: 0, dispatched: 1, done: 2, archived: 3 };
@@ -35,10 +36,23 @@ export function lastHarnessSettings(tasks: Task[], harness: string): { model: st
   return { model: latest?.model ?? "", reasoning: latest?.reasoning ?? "" };
 }
 
-/** Folder of the newest spec task, used to prefill the next multi-repo task. */
-export function lastSpecFolder(tasks: Task[]): string {
-  const latest = tasks.filter((task) => task.kind === "spec" && task.repo_path.trim()).sort((a, b) => b.created_ms - a.created_ms)[0];
-  return latest?.repo_path.trim() ?? "";
+/** Folders for the multi-repo form, last used first: the ones this browser
+ *  remembers plus those of spec tasks, deduplicated by path. */
+export function recentSpecFolders(tasks: Task[], uses: SpecFolderUse[] = [], limit = 5): string[] {
+  const entries = [
+    ...uses.filter((use) => use.folder.trim()),
+    ...tasks.filter((task) => task.kind === "spec" && task.repo_path.trim()).map((task) => ({ folder: task.repo_path, used_ms: task.created_ms })),
+  ].sort((a, b) => b.used_ms - a.used_ms);
+  const seen = new Set<string>();
+  const folders: string[] = [];
+  for (const entry of entries) {
+    const folder = folderKey(entry.folder);
+    if (seen.has(folder)) continue;
+    seen.add(folder);
+    folders.push(folder);
+    if (folders.length === limit) break;
+  }
+  return folders;
 }
 
 export type ModelOption = { id: string; label: string; reasoning: string[] };

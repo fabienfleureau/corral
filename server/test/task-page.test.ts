@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { filterTasks, groupTasks, lastSpecFolder, sortRepos } from '../../web/src/task-page.ts';
+import { filterTasks, groupTasks, recentSpecFolders, sortRepos } from '../../web/src/task-page.ts';
 
 test('groups by repo and orders tasks by status then recency', () => {
   const tasks = [
@@ -47,15 +47,19 @@ test('uses the latest settings for each harness, including cleared settings', as
   assert.deepEqual(lastHarnessSettings(tasks, 'other'), { model: '', reasoning: '' });
 });
 
-test('prefills the spec folder from the newest spec task only', () => {
+test('offers sub-project folders last used first, remembered ones included', () => {
   const tasks = [
     { kind: 'spec', repo_path: ' /old/folder ', created_ms: 1 },
     { kind: 'code', repo_path: '/newer/repo', created_ms: 5 },
     { kind: 'spec', repo_path: '/new/folder', created_ms: 3 },
     { kind: 'spec', repo_path: '', created_ms: 4 },
   ] as any;
-  assert.equal(lastSpecFolder(tasks), '/new/folder');
-  assert.equal(lastSpecFolder([]), '');
+  assert.deepEqual(recentSpecFolders(tasks), ['/new/folder', '/old/folder']);
+  assert.deepEqual(recentSpecFolders([]), []);
+  // A folder this browser used later wins over a spec task, and a path is listed once.
+  const uses = [{ folder: '/typed/folder', used_ms: 4 }, { folder: '/new/folder/', used_ms: 2 }];
+  assert.deepEqual(recentSpecFolders(tasks, uses), ['/typed/folder', '/new/folder', '/old/folder']);
+  assert.deepEqual(recentSpecFolders(tasks, uses, 2), ['/typed/folder', '/new/folder']);
 });
 
 test('model options retain saved values and use model-specific reasoning', async () => {
