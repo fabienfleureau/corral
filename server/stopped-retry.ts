@@ -102,8 +102,8 @@ const CONTEXT_FULL_PATTERNS: RegExp[] = [
 ];
 
 const SANDBOX_POLICY_PATTERNS: RegExp[] = [
-  /\b(?:cannot|can't|unable\s+to|refus(?:ed|ing)\s+to)\s+(?:enforce|prepare|start|launch)\b[^.\n]{0,80}\bsandbox\b/i,
-  /\bsandbox(?:ed)?\s+policy\b[^.\n]{0,80}\b(?:cannot\s+be\s+enforced|unenforceable|unsupported|rejected|refused|invalid|failed)\b/i,
+  /\b(?:cannot|can't|could\s+not|couldn't|unable\s+to|refus(?:ed|ing)\s+to)\s+(?:enforce|prepare|start|launch)\b[^.\n]{0,80}\bsandbox\b/i,
+  /\bsandbox(?:ed)?\s+policy\b[^.\n]{0,80}\b(?:(?:cannot|could\s+not)\s+be\s+enforced|unenforceable|unsupported|rejected|refused|invalid|failed)\b/i,
   /\b(?:unsupported|unenforceable|invalid)\s+(?:worker|sandbox|os)\s+polic(?:y|ies)\b/i,
   /\binherited\s+web_fetch\s+confinement\b/i,
   /\bsandbox\.type\s*:\s*none\b/i,

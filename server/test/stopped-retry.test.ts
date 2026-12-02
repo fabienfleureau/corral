@@ -965,6 +965,8 @@ test("PATCH task to archived and POST item archive cancel pending stopped-run re
 test("omnigent v0.24.0 sandbox-policy refusal and context-full errors classify as fatal and tailor escalation guidance", async () => {
   for (const text of [
     "Refused to launch: sandbox policy cannot be enforced on this host",
+    "Sandbox policy could not be enforced",
+    "Could not enforce sandbox on this host",
     "Unsupported worker policy: inherited web_fetch confinement is disallowed",
     "Invalid sandbox policy; set sandbox.type: none to opt out",
   ]) {
