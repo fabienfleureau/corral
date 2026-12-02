@@ -28,18 +28,16 @@ const EpicsPage = lazy(() => import("./pages/Epics").then((m) => ({ default: m.E
 const PullsPage = lazy(() => import("./pages/Pulls").then((m) => ({ default: m.PullsPage })));
 const SettingsPage = lazy(() => import("./pages/Settings").then((m) => ({ default: m.SettingsPage })));
 const UsagePage = lazy(() => import("./pages/Usage").then((m) => ({ default: m.UsagePage })));
-const DailyPage = lazy(() => import("./pages/Daily").then((m) => ({ default: m.DailyPage })));
 const ProgressPage = lazy(() => import("./pages/Progress").then((m) => ({ default: m.ProgressPage })));
 const KpisPage = lazy(() => import("./pages/Kpis").then((m) => ({ default: m.KpisPage })));
 const ImprovePage = lazy(() => import("./pages/Improve").then((m) => ({ default: m.ImprovePage })));
 
-type Tab = "progress" | "daily" | "inbox" | "tasks" | "epics" | "pulls" | "sessions" | "usage" | "improve" | "kpis" | "settings" | "errors";
+type Tab = "progress" | "inbox" | "tasks" | "epics" | "pulls" | "sessions" | "usage" | "improve" | "kpis" | "settings" | "errors";
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "inbox", label: "Inbox" },
   { key: "tasks", label: "Tasks" },
   { key: "epics", label: "Epics" },
-  { key: "daily", label: "Daily" },
   { key: "progress", label: "Progress" },
   { key: "pulls", label: "Pull Requests" },
   { key: "sessions", label: "Sessions" },
@@ -263,7 +261,7 @@ export function App() {
         <nav className="nav" aria-label="Primary">
           {TABS.map((t) => {
             const count = counts[t.key as keyof Counts];
-            const hasCount = t.key !== "progress" && t.key !== "daily" && t.key !== "settings" && t.key !== "usage" && t.key !== "improve";
+            const hasCount = t.key !== "progress" && t.key !== "settings" && t.key !== "usage" && t.key !== "improve";
             const countClass = `nav-count ${t.key !== "sessions" && count > 0 ? "nav-count-hot" : ""} ${count > 0 ? "" : "nav-count-zero"}`;
             return t.key === "sessions" && omnigentUrl ? (
               <a key={t.key} className="nav-item" href={omnigentUrl} target="_blank" rel="noreferrer" aria-label="Sessions (opens Omnigent in a new tab)" title="Open Omnigent in a new tab">
@@ -321,7 +319,6 @@ export function App() {
         <ErrorBoundary key={tab}>
           <Suspense fallback={<div className="page-loading" role="status"><Spinner label="Loading…" /></div>}>
             {tab === "progress" ? <ProgressPage eventVersion={eventVersion} /> : null}
-            {tab === "daily" ? <DailyPage eventVersion={eventVersion} /> : null}
             {tab === "tasks" ? <TasksPage eventVersion={eventVersion} refresh={refresh} /> : null}
             {tab === "epics" ? <EpicsPage eventVersion={eventVersion} refresh={refresh} /> : null}
             {tab === "pulls" ? <PullsPage eventVersion={eventVersion} /> : null}

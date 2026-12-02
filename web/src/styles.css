@@ -4190,21 +4190,6 @@ select:focus {
   overflow-y: auto;
 }
 
-.daily-page { max-width: 850px; }
-.daily-date { display: flex; align-items: center; gap: .75rem; margin: 1.5rem 0; }
-.daily-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.25rem; }
-.daily-controls .daily-date { margin: .75rem 0; white-space: nowrap; }
-.daily-controls input[type="date"] { min-width: 11rem; }
-.daily-task { position: relative; border-top: 1px solid var(--border); padding: 1rem 0; }
-.daily-task:has(.daily-task-link:hover),
-.daily-task:has(.daily-task-link:focus-visible) { background: var(--bg-hover); }
-.daily-task a.daily-task-link::after { content: ""; position: absolute; inset: 0; }
-.daily-task :is(a:not(.daily-task-link), button) { position: relative; z-index: 1; }
-.daily-task h2 { font-size: 1.1rem; margin: 0; }
-.daily-task p { margin: .35rem 0; }
-.daily-task ul { padding-left: 1.3rem; line-height: 1.7; }
-.daily-task time { color: var(--muted); margin-right: .4rem; font-variant-numeric: tabular-nums; }
-
 .progression { border: 1px solid var(--border); border-radius: 8px; padding: 1rem; margin: 1rem 0; }
 .progression-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
 .progression h2 { font-size: 1.1rem; margin: 0 0 .75rem; }

@@ -35,7 +35,6 @@ const paths: Record<string, ReactNode> = {
     </>
   ),
   progress: (<><circle cx="12" cy="8" r="5" /><path d="m8.5 12-1 9 4.5-2.5 4.5 2.5-1-9" /></>),
-  daily: (<> <rect x="3" y="5" width="18" height="16" rx="2" /> <path d="M7 3v4M17 3v4M3 10h18M7 14h4M7 17h8" /> </>),
   usage: (
     <>
       <path d="M4 20V10" />

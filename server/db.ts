@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { StatementSync } from "node:sqlite";
-import type { DailyActivity, Epic, EpicAgentCycle, EpicAmendment, EpicDesign, EpicLink, EpicTicket, Item, ItemKind, ItemStatus, MetricEvent, PlanReview, PlanReviewComment, PlanRevision, PlanSubtask, Repo, Task, TaskAttachment, TaskStatus, TrackedTerminal } from "./types.ts";
+import type { Epic, EpicAgentCycle, EpicAmendment, EpicDesign, EpicLink, EpicTicket, Item, ItemKind, ItemStatus, MetricEvent, PlanReview, PlanReviewComment, PlanRevision, PlanSubtask, Repo, Task, TaskAttachment, TaskStatus, TrackedTerminal } from "./types.ts";
 import type { SessionCleanupReport } from "../shared/session-cleanup.ts";
 import { logTaskChanges, TRACKED_TASK_FIELDS, type TaskEvent } from "./task-events.ts";
 
@@ -586,14 +586,6 @@ export class Db {
          )
        ORDER BY created_ms DESC`,
     ).all() as unknown as Task[];
-  }
-
-  /** Events for tasks in registered professional repositories, in chronological order. */
-  listDailyActivity(start: number, end: number): DailyActivity[] {
-    return this.stmt(`SELECT e.*, t.title, t.prompt, r.name AS repo_name, r.path AS repo_path, t.jira_url, t.jira_key, t.pr_url, t.terminal_address
-      FROM task_events e JOIN tasks t ON t.id = e.task_id JOIN repos r ON r.path = t.repo_path
-      WHERE COALESCE(r.context, 'professional') = 'professional' AND e.ts >= ? AND e.ts < ?
-      ORDER BY e.ts, e.id`).all(start, end) as unknown as DailyActivity[];
   }
 
   // ---- epics ----
