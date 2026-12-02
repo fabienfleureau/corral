@@ -10,7 +10,7 @@ import { Markdown } from "../markdown";
 import { ItemBody } from "../item-body";
 import { PlanView, type PlanStaleConflict } from "../PlanView";
 import { clearPlanDraft } from "../plan-draft";
-import { agentRunStatus, focusInboxItem, inProgressInboxItems, inProgressInboxTasks, isHandlingItem, isRepeatSnoozed, openInboxItems, repeatSnoozedFirst, selectedInboxItem, taskLocation, type AgentRunStatus } from "../inbox-selection";
+import { agentRunStatus, focusInboxItem, inProgressInboxItems, inProgressInboxTasks, isHandlingItem, isRepeatSnoozed, openInboxItems, selectedInboxItem, taskLocation, type AgentRunStatus } from "../inbox-selection";
 import { browserStorage, readInboxFocus, rememberInboxFocus } from "../inbox-focus";
 import { INBOX_ACTION_COOLDOWN_MS, inboxActionsLocked } from "../inbox-action-lock";
 import { useVisibleInboxItems } from "../use-visible-inbox-items";
@@ -333,8 +333,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   }, [active]);
 
   const visibleItems = useVisibleInboxItems(allItems);
-  const snoozedVisible = useVisibleInboxItems(allItems, "snoozed");
-  const snoozedItems = useMemo(() => repeatSnoozedFirst(snoozedVisible), [snoozedVisible]);
+  const snoozedItems = useVisibleInboxItems(allItems, "snoozed");
   const inProgressItems = useMemo(() => inProgressInboxItems(allItems, tasks), [allItems, tasks]);
   const inProgressTasks = useMemo(
     () => inProgressInboxTasks(tasks, allItems, sessions, terminals),
