@@ -114,7 +114,10 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   dispatch fails `open` on the Tasks page), re-validating every path
   (inside the folder, a repository root, no duplicate). Each child's prompt
   carries the contract, so the repos cannot drift apart. A spec task reads only:
-  no branch, no commit, no PR. Children show a `from <spec title>` badge.
+  no branch, no commit, no PR. Children show a `from <spec title>` badge. The
+  New task form's **Folder of sub-projects** field reminds the folder you last used
+  — the one this browser submitted, or the newest spec task's folder — and lists
+  the other recent folders as chips you can pick.
 - **Epics** — a Jira epic and its tickets as an ordered piece of work, across one or
   several repos, over several days. Import it by key on the Epics page: synced child
   tickets appear on the epic board without creating open Tasks rows until launched, Jira "blocks / is blocked by" links become dependencies, and a

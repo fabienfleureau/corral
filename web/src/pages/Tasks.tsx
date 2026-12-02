@@ -1,7 +1,9 @@
 // Tasks — dispatch queue grouped by repository.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { filterTasks, groupTasks, harnessLabel, sortRepos, lastHarnessSettings, lastSpecFolder, modelChoices, reasoningChoices } from "../task-page";
+import { filterTasks, groupTasks, harnessLabel, sortRepos, lastHarnessSettings, recentSpecFolders, modelChoices, reasoningChoices } from "../task-page";
+import { browserStorage, folderKey, loadSpecFolderUses, rememberSpecFolderUse } from "../spec-folder";
+import type { SpecFolderUse } from "../spec-folder";
 import type { ModelOption } from "../task-page";
 import { api } from "../api";
 import { TaskActionsMenu } from "../TaskHistory";
@@ -986,8 +988,10 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
   const [agent, setAgent] = useState("");
   const [settings, setSettings] = useState<Record<string, { model: string; reasoning: string }>>({});
   const [repoPath, setRepoPath] = useState("");
-  /** null reads as "use the newest spec task's folder"; an empty string is a deliberate clear. */
+  /** null reads as "use the last used folder"; an empty string is a deliberate clear. */
   const [specFolder, setSpecFolder] = useState<string | null>(null);
+  /** Folders this browser used for multi-repo tasks, last used first. */
+  const [specFolderUses, setSpecFolderUses] = useState<SpecFolderUse[]>(() => loadSpecFolderUses(browserStorage()));
   /** null follows the selected repo; a typed path may be any folder, git repo or not. */
   const [grillFolder, setGrillFolder] = useState<string | null>(null);
   const [baseBranch, setBaseBranch] = useState("");
@@ -1031,6 +1035,7 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
     setAutoRepo(null);
     setRepoMatch(null);
     setRepoPath("");
+    setSpecFolder(null);
     setGrillFolder(null);
     setBaseBranch("");
     setError(null);
@@ -1046,7 +1051,10 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
   const workingPath = grill ? (grillFolder ?? chosenRepo) : chosenRepo;
   const formContext = repoContext(repos, workingPath);
   const shownFavorites = favoritesFor(favorites, formContext);
-  const folderPath = specFolder ?? lastSpecFolder(tasks);
+  const specFolders = useMemo(() => recentSpecFolders(tasks, specFolderUses), [tasks, specFolderUses]);
+  const folderPath = specFolder ?? specFolders[0] ?? "";
+  /** Recently used folders the field is not already on. */
+  const otherSpecFolders = specFolders.filter((folder) => folderKey(folder) !== folderKey(folderPath));
   const formTargets = targets;
   const selectedTarget = formTargets.includes(target) ? target : formTargets[0] ?? "";
   const prUrlValid = isPrUrl(prUrl);
@@ -1092,6 +1100,7 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
         base_branch: review || spec || grill ? null : baseBranch.trim() || null,
       };
       const task = await api.createTask(input);
+      if (spec) setSpecFolderUses(rememberSpecFolderUse(browserStorage(), folderPath));
       clear();
       onDone();
       if (dispatch) {
@@ -1149,10 +1158,20 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
       ) : null}
       {spec ? (
         <>
-          <label className="field">
+          <label className="field" htmlFor="spec-folder">
             <span>Folder of sub-projects</span>
-            <input value={folderPath} onChange={(e) => setSpecFolder(e.target.value)} placeholder="/path/to/folder (one git repo per directory)" />
+            <input id="spec-folder" value={folderPath} onChange={(e) => setSpecFolder(e.target.value)} placeholder="/path/to/folder (one git repo per directory)" autoComplete="off" spellCheck={false} disabled={busy} />
           </label>
+          {otherSpecFolders.length > 0 ? (
+            <div className="field">
+              <span>Recently used</span>
+              <div className="chip-row" role="group" aria-label="Recently used folders">
+                {otherSpecFolders.map((folder) => (
+                  <button key={folder} type="button" className="chip chip-path" title={folder} onClick={() => setSpecFolder(folder)}>{folder}</button>
+                ))}
+              </div>
+            </div>
+          ) : null}
           <p className="muted form-hint">Step one: the agent reads the sub-projects and writes the contract between them, then proposes one task per sub-project. Approving the plan in the inbox creates and dispatches those tasks directly. No branch, no code changes. Name any system map or architecture doc in the prompt.</p>
         </>
       ) : null}

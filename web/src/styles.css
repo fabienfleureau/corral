@@ -967,6 +967,14 @@ html.is-resizing * {
   background: var(--chip-bg);
 }
 
+/* A remembered folder path: one line, ellipsized, full path in the tooltip. */
+.chip-path {
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .badge {
   display: inline-flex;
   align-items: center;
