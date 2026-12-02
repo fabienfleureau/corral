@@ -142,7 +142,7 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   which tells them to POST a clean question via `$CORRAL_URL/api/reports`. Structured
   question batches and permission requests are answered from the item. Acknowledge,
   snooze (1h, 4h, tomorrow) and archive sit on top. An item snoozed twice or
-  more shows `snoozed N×` and sorts first in its list; nothing else happens
+  more shows `snoozed N×`; nothing else happens
   automatically ([ADR 0021](adr/0021-flag-repeatedly-snoozed-items.md)).
   **Snooze → Pick a time…** sets a deliberate reminder instead: an exact time
   and an optional note, on an inbox item or on a task (the same action is in a

@@ -20,9 +20,9 @@ Count snoozes per item and surface the count; take no automatic action.
 
 - `items.snooze_count` is an additive column, incremented by
   `POST /api/items/:id/snooze` and backfilled once from `item.snoozed` metrics.
-- At 2 snoozes or more the inbox row shows a `snoozed N×` badge, and the item
-  sorts ahead of the other items of its list (Open or Snoozed). Order is kept
-  otherwise.
+- At 2 snoozes or more the inbox row shows a `snoozed N×` badge. The default
+  Open and Snoozed lists keep their chronological order (updated in PR #288);
+  Focus mode still prioritizes repeatedly snoozed items ahead of untouched ones.
 - The improvement evidence flags such items (`snoozed_repeatedly`) and counts
   them in `data_quality.repeatedly_snoozed_items`.
 

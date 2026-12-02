@@ -72,7 +72,7 @@ test("the migration backfills snooze counts from the metrics log", () => {
   }
 });
 
-test("repeatedly snoozed items sort ahead of the rest, keeping order otherwise", () => {
+test("repeatedly snoozed items keep their order in the open inbox list", () => {
   const webItem = (id: string, over: Partial<WebItem> = {}): WebItem => ({ ...item(id), elicitation: null, handling: 0, ...over } as WebItem);
   const a = webItem("a");
   const b = webItem("b", { snooze_count: 1 });
@@ -80,5 +80,5 @@ test("repeatedly snoozed items sort ahead of the rest, keeping order otherwise",
   const d = webItem("d", { snooze_count: 3 });
   assert.deepEqual(repeatSnoozedFirst([a, b, c, d]).map((i) => i.id), ["c", "d", "a", "b"]);
   const handled = webItem("h", { snooze_count: 5, handling: 1 });
-  assert.deepEqual(openInboxItems([a, handled, c]).map((i) => i.id), ["c", "a"]);
+  assert.deepEqual(openInboxItems([a, handled, c, b, d]).map((i) => i.id), ["a", "c", "b", "d"]);
 });

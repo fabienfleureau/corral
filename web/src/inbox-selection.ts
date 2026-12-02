@@ -41,10 +41,9 @@ export function repeatSnoozedFirst(items: Item[]): Item[] {
   return [...items.filter(isRepeatSnoozed), ...items.filter((item) => !isRepeatSnoozed(item))];
 }
 
-/** Open items that ask the human for something — the agent is not on them.
- *  Items the human keeps snoozing come first so they get a decision. */
+/** Open items that ask the human for something — the agent is not on them. */
 export function openInboxItems(items: Item[]): Item[] {
-  return repeatSnoozedFirst(items.filter((item) => item.status === "open" && !isHandlingItem(item)));
+  return items.filter((item) => item.status === "open" && !isHandlingItem(item));
 }
 
 /** The human left a line saying where to resume this item. */
@@ -56,8 +55,8 @@ const oldestFirst = (a: Item, b: Item) => a.created_ms - b.created_ms;
 
 /** The focus view's queue (docs/superpowers/specs/2026-11-30-inbox-focus-study.md):
  *  resume what is already started, then the oldest request still waiting.
- *  Among the untouched ones, repeatedly snoozed items come first — the signal
- *  the Open list uses. Items the agent is handling stay out. */
+ *  Among the untouched ones, repeatedly snoozed items come first. Items the
+ *  agent is handling stay out. */
 export function focusQueue(items: Item[]): Item[] {
   const available = openInboxItems(items);
   const started = available.filter(hasNextStep).sort((a, b) => b.updated_ms - a.updated_ms);
