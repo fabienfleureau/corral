@@ -27,11 +27,12 @@
 import { withDeadline } from "./deadline.ts";
 import { mapLimit } from "./exec.ts";
 import type { Task } from "./types.ts";
-import type { WorkerBackend } from "./worker.ts";
+import type { WorkerBackend, WorkerTodo } from "./worker.ts";
 
 export interface SessionFact {
   model: string | null;
   reasoning: string | null;
+  todos?: WorkerTodo[];
 }
 
 export interface SessionFactsOptions {
@@ -109,8 +110,17 @@ export class SessionFacts {
   }
 
   /** Facts per session address. An absent address has no known session. */
-  async forTasks(tasks: FactTask[]): Promise<Map<string, SessionFact>> {
-    const addresses = addressesOf(tasks);
+  forTasks(tasks: FactTask[]): Promise<Map<string, SessionFact>> {
+    return this.forAddresses(addressesOf(tasks));
+  }
+
+  /** Facts per raw session address. An absent address has no known session. */
+  async forAddresses(rawAddresses: string[]): Promise<Map<string, SessionFact>> {
+    const seen = new Set<string>();
+    for (const addr of rawAddresses) {
+      if (typeof addr === "string" && addr.length > 0) seen.add(addr);
+    }
+    const addresses = [...seen];
     const out = new Map<string, SessionFact>();
     if (addresses.length === 0) return out;
 
@@ -233,7 +243,11 @@ export class SessionFacts {
       if (!session) return { kind: "missing" };
       return {
         kind: "fact",
-        fact: { model: session.model ?? null, reasoning: session.reasoning ?? null },
+        fact: {
+          model: session.model ?? null,
+          reasoning: session.reasoning ?? null,
+          ...(session.todos?.length ? { todos: session.todos } : {}),
+        },
         finished: session.state === "finished",
       };
     } catch {

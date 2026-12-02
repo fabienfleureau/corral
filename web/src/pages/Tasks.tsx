@@ -30,6 +30,7 @@ import type { TaskPrefill } from "../selection-task";
 import { visiblePins, type QuickJumpRef } from "../pins";
 import { usePins } from "../use-pins";
 import { PinButton, PinnedStrip, type StripEntry } from "../PinnedStrip";
+import { SessionTodosPanel } from "../SessionTodos";
 import { taskRef } from "../../../shared/task-id";
 
 const OUTCOME_LABEL: Record<NonNullable<Task["outcome"]>, string> = {
@@ -681,6 +682,11 @@ function TaskRow({
             {timeAgo(task.updated_ms)}
           </span>
         </div>
+        {task.session_todos?.length ? (
+          <div className="task-todos-wrap" onClick={(e) => e.stopPropagation()}>
+            <SessionTodosPanel todos={task.session_todos} collapsible />
+          </div>
+        ) : null}
         {task.status === "open" || (!task.repo_path && task.status !== "archived") ? (
           <div className="task-sub">
             <label className="field-inline">

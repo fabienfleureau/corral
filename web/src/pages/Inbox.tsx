@@ -33,6 +33,7 @@ import type { PaneLimits } from "../pane-size";
 import { visiblePins, type QuickJumpRef } from "../pins";
 import { usePins } from "../use-pins";
 import { PinButton, PinnedStrip, type StripEntry } from "../PinnedStrip";
+import { SessionTodosPanel, SessionTodosSummary } from "../SessionTodos";
 
 type StatusFilter = "open" | "snoozed" | "in-progress";
 
@@ -648,6 +649,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   <span className="item-row-sub">
                     <span>Task · in progress</span>
                     <AgentRunBadge status={agentRunStatus(task, sessions, terminals)} />
+                    {task.session_todos?.length ? <SessionTodosSummary todos={task.session_todos} /> : null}
                   </span>
                 </span>
                 <span className="item-row-side">
@@ -839,6 +841,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               </div>
             </div>
             <div className="detail-body">
+              {selectedTask.session_todos?.length ? <SessionTodosPanel todos={selectedTask.session_todos} /> : null}
               <div className="detail-task-description" data-task-description="true">
                 <Markdown text={selectedTask.prompt} className="body-text" />
               </div>
@@ -923,6 +926,9 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             </div>
 
             <div className="detail-body">
+              {linkedTask?.session_todos?.length ? (
+                <SessionTodosPanel todos={linkedTask.session_todos} collapsible defaultOpen={selectedInProgress} />
+              ) : null}
               {selected.kind === "plan" && linkedTask?.kind === "spec" ? (
                 <PlanView
                   item={selected}

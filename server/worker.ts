@@ -53,11 +53,20 @@ export interface WorkerStart {
   env?: Record<string, string>;
 }
 
+export type WorkerTodoStatus = "pending" | "in_progress" | "completed" | "failed" | "skipped";
+
+export interface WorkerTodo {
+  content: string;
+  status: WorkerTodoStatus;
+  activeForm?: string | null;
+}
+
 export interface WorkerSession {
   address: string;
   /** Session-reported settings, when available. */
   model?: string | null;
   reasoning?: string | null;
+  todos?: WorkerTodo[];
   task_id: string | null;
   name: string | null;
   harness: string | null;
@@ -97,7 +106,7 @@ export interface WorkerElicitation {
   persistPattern?: string;
 }
 
-export type WorkerEventType = "created" | "status" | "finished" | "removed";
+export type WorkerEventType = "created" | "status" | "todos" | "finished" | "removed";
 
 export interface WorkerEvent {
   type: WorkerEventType;
@@ -108,6 +117,8 @@ export interface WorkerEvent {
   blocked_kind?: string | null;
   /** Present on status events: outstanding asks needing the human. */
   elicitations?: WorkerElicitation[];
+  /** Present on todos events: current native Plan/TODO items. */
+  todos?: WorkerTodo[];
   exit_code?: number | null;
   parent?: string | null;
   turn?: number;

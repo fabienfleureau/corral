@@ -4782,3 +4782,282 @@ select:focus {
     transform: none;
   }
 }
+
+/* ---- Omnigent session tasks (todos) ---- */
+.session-todos-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-sunken);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 500;
+}
+.session-todos-pill.is-running {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+.session-todos-pill.is-done {
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+  border-color: color-mix(in srgb, var(--ok-ink) 28%, var(--border));
+}
+.session-todos-pill.is-failed {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  border-color: color-mix(in srgb, var(--danger-ink) 30%, var(--border));
+}
+
+.session-todos-card,
+.session-todos-details {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  margin-bottom: 12px;
+}
+.session-todos-card {
+  padding: 10px 12px;
+}
+.task-todos-wrap,
+.session-todos-wrap {
+  margin-top: 8px;
+}
+.task-todos-wrap .session-todos-details,
+.session-todos-wrap .session-todos-details {
+  margin-bottom: 0;
+}
+
+.session-todos-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.session-todos-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.session-todos-stats {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.session-todos-progress-wrap {
+  position: relative;
+  margin-bottom: 10px;
+}
+.session-todos-progress {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.session-todos-segments {
+  display: flex;
+  gap: 3px;
+  height: 5px;
+  width: 100%;
+}
+.session-todos-segment {
+  flex: 1;
+  border-radius: 999px;
+  background: var(--border);
+}
+.session-todos-segment.is-completed {
+  background: var(--ok-ink);
+}
+.session-todos-segment.is-in_progress {
+  background: var(--accent);
+}
+.session-todos-segment.is-failed {
+  background: var(--danger-ink);
+}
+.session-todos-segment.is-skipped {
+  background: var(--faint);
+}
+
+.session-todos-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.session-todos-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+  border: 1px solid transparent;
+}
+.session-todos-item[data-status="in_progress"] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.session-todos-item[data-status="completed"] .session-todos-item-title {
+  color: var(--muted);
+}
+.session-todos-item[data-status="skipped"] .session-todos-item-title {
+  color: var(--faint);
+  text-decoration: line-through;
+}
+.session-todos-item[data-status="failed"] .session-todos-item-title {
+  color: var(--danger-ink);
+}
+
+.session-todo-indicator {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+}
+.session-todo-indicator.is-pending {
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--bg);
+}
+.session-todo-indicator.is-running {
+  color: var(--accent-ink);
+}
+.session-todo-indicator.is-running .spinner {
+  width: 13px;
+  height: 13px;
+}
+.session-todo-indicator.is-done {
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+.session-todo-indicator.is-failed {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+.session-todo-indicator.is-skipped {
+  color: var(--faint);
+}
+
+.session-todos-item-text {
+  min-width: 0;
+  flex: 1;
+}
+.session-todos-item-title {
+  color: var(--text);
+  word-break: break-word;
+}
+.session-todos-item-detail {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.session-todos-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text);
+  border-radius: 8px;
+}
+.session-todos-summary::-webkit-details-marker {
+  display: none;
+}
+.session-todos-summary::before {
+  content: "";
+  inline-size: 10px;
+  block-size: 10px;
+  flex-shrink: 0;
+  background-color: var(--muted);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='M4 6l4 4 4-4'/%3E%3C/svg%3E") no-repeat center / contain;
+  rotate: -90deg;
+}
+.session-todos-details[open] > .session-todos-summary::before {
+  rotate: 0deg;
+}
+.session-todos-summary:hover {
+  background: var(--bg-hover);
+}
+.session-todos-summary-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.session-todos-summary-current {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.session-todos-mini-progress {
+  margin-left: auto;
+  inline-size: 64px;
+  block-size: 5px;
+  flex-shrink: 0;
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  border-radius: 999px;
+  background: var(--border);
+}
+.session-todos-mini-progress::-webkit-progress-bar {
+  background: transparent;
+}
+.session-todos-mini-progress::-webkit-progress-value {
+  background: var(--ok-ink);
+  border-radius: 999px;
+  transition: inline-size 0.3s;
+}
+.session-todos-mini-progress::-moz-progress-bar {
+  background: var(--ok-ink);
+  border-radius: 999px;
+  transition: inline-size 0.3s;
+}
+
+.session-todos-details-body {
+  padding: 2px 10px 10px;
+}
+
+.session-todos-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.session-todos-details:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .session-todos-summary::before {
+    transition: rotate 0.2s var(--ease-out);
+  }
+  .session-todos-details::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.25s;
+    transition-timing-function: var(--ease-out);
+    transition-behavior: allow-discrete;
+  }
+}

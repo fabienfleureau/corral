@@ -149,6 +149,15 @@ async function taskSessionFacts(state: AppState, tasks: Task[]): Promise<Map<str
   }
 }
 
+async function sessionFactsFor(state: AppState, addresses: string[]): Promise<Map<string, SessionFact>> {
+  if (addresses.length === 0 || typeof state.backend?.get !== "function") return new Map();
+  try {
+    return await (state.sessionFacts ??= new SessionFacts(state.backend)).forAddresses(addresses);
+  } catch {
+    return new Map();
+  }
+}
+
 type Handler = (req: IncomingMessage, res: ServerResponse, ctx: { body: unknown; params: Record<string, string>; url: URL }) => void | Promise<void>;
 
 function json(res: ServerResponse, status: number, data: unknown): void {
@@ -582,6 +591,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
         ...task,
         session_model: fact?.model ?? null,
         session_reasoning: fact?.reasoning ?? null,
+        ...(fact?.todos?.length ? { session_todos: fact.todos } : {}),
         attachment_count: attachments.get(task.id) ?? 0,
       };
     }));
@@ -1229,9 +1239,14 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       .map((s) => s.task_id ?? terminalTaskByAddress?.get(s.address) ?? null)
       .filter((id): id is string => Boolean(id));
     const tasks = new Map(state.db.getTasksByIds(taskIds).map((t) => [t.id, t]));
+    const facts = await sessionFactsFor(
+      state,
+      sessions.filter((s) => !s.todos?.length).map((s) => s.address),
+    );
     const out = sessions.map((s) => {
       const taskId = s.task_id ?? terminalTaskByAddress?.get(s.address) ?? null;
       const task = taskId ? tasks.get(taskId) ?? null : null;
+      const todos = s.todos?.length ? s.todos : facts.get(s.address)?.todos;
       return {
         address: s.address,
         name: s.name,
@@ -1245,6 +1260,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
         created_ms: s.created_ms,
         updated_ms: Date.now(),
         exit_code: s.exit_code,
+        ...(todos?.length ? { todos } : {}),
       };
     });
     json(res, 200, out);
