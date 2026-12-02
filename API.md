@@ -69,7 +69,7 @@ type Item = {
   handling: number;            // pr items: 1 = the agent has the PR work in flight
   created_ms: number; updated_ms: number;
   resolved_ms: number | null; snooze_until_ms: number | null;
-  snooze_count: number;         // times the human snoozed it; 2+ shows "snoozed N×" and sorts first
+  snooze_count: number;         // times the human snoozed it; 2+ shows "snoozed N×"
   decision: string | null;      // the decision this item needs, in the human's words (focus view); null when empty
   next_step: string | null;     // one line saying where to resume; cleared when the item is answered, acknowledged or archived
   reminder_until_ms: number | null; // a deliberate wake-up: hides the item until then, counted apart from snooze_count (ADR 0033)
