@@ -7,7 +7,7 @@ import type { SessionCleanupReport, SessionCleanupStatus } from "../../shared/se
 // Any 401 surfaces an "unauthorized" state through setUnauthorizedHandler.
 
 import type { AttachmentInput } from "./attachments";
-import type { AgentQuota, ApprovePlanResponse, Config, DailyActivity, Epic, EpicDetail, EpicSummary, EpicUsageReport, Item, JiraImportResult, JiraSearchResult, ModelAvailability, ModelCatalog, PlanReview, PlanReviewComment, PlanRevisionsResponse, PlatformRateLimit, Pull, Repo, SessionInfo, Task, TaskEvent, TrackedTerminal, UsageRange, UsageReport } from "./types";
+import type { AgentQuota, ApprovePlanResponse, Config, Epic, EpicDetail, EpicSummary, EpicUsageReport, Item, JiraImportResult, JiraSearchResult, ModelAvailability, ModelCatalog, PlanReview, PlanReviewComment, PlanRevisionsResponse, PlatformRateLimit, Pull, Repo, SessionInfo, Task, TaskEvent, TrackedTerminal, UsageRange, UsageReport } from "./types";
 
 /** Schedule and run state of a server-side analysis (improvement, skills). */
 export type AnalysisStatus = { intervalDays: number; lastSuccessMs: number | null; lastAttemptMs: number | null; error: string | null; running: boolean };
@@ -284,8 +284,6 @@ export const api = {
 
   // ---- tasks ----
   progression: (): Promise<{ xp: number; level: number; levelXp: number; nextLevelXp: number; tasks: number; inbox: number }> => get("/api/progression"),
-  dailyActivity: (start: number, end: number): Promise<DailyActivity[]> => get(`/api/daily${query({ start: String(start), end: String(end) })}`),
-  summarizeDaily: (input: { start: number; end: number; date: string; favorite: string }): Promise<{ task: Task }> => post("/api/daily/summarize", input),
   listTasks: (status?: Task["status"]): Promise<Task[]> =>
     get<Task[]>(`/api/tasks${query({ status })}`),
   createTask: (input: NewTaskInput): Promise<Task> => post<Task>("/api/tasks", input),

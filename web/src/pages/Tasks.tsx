@@ -64,7 +64,7 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
   /** Something picked elsewhere (an inbox selection, a PR from the Pulls page). */
   const [prefill, setPrefill] = useState<TaskPrefill | null>(() => taskPrefillFromHash(window.location.hash));
   const clearPrefill = useMemo(() => () => setPrefill(null), []);
-  /** A daily activity item links here with `#/tasks?task=<id>`. */
+  /** A link with `#/tasks?task=<id>` focuses this task. */
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(() => taskFocusFromHash(window.location.hash));
   /** Merge mode: rows become pickable and a bar offers to merge the picks. */
   const [mergeMode, setMergeMode] = useState(false);
@@ -422,7 +422,7 @@ function TaskRow({
   onToggleSelect,
 }: {
   task: Task;
-  /** Linked from the daily page: highlight this row. */
+  /** Focused through `#/tasks?task=<id>`: highlight this row. */
   focused: boolean;
   pinned: boolean;
   onTogglePin: (taskId: string) => void;

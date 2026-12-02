@@ -45,7 +45,6 @@ test("prompts doc: the inline prompt builders are documented", () => {
     ["quotaPausePrompt", "server/stopped-retry.ts"],
     ["summarizeText", "server/llm.ts"],
     ["taskTitlePrompt", "server/task-title.ts"],
-    ["dailySummaryPrompt", "server/daily-summary.ts"],
     ["ImprovementAnalysis", "server/improvement.ts"],
     ["SkillsAnalysis", "server/skills-analysis.ts"],
     ["epicAgentPrompt", "server/epic-agent.ts"],

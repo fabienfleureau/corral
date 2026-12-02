@@ -99,15 +99,6 @@ test("hot SQL queries use indexes and avoid temp B-trees where indexed", () => {
         noTempBTree: true,
       },
       {
-        name: "listDailyActivity",
-        sql: `SELECT e.*, t.title, t.prompt, r.name AS repo_name, r.path AS repo_path, t.jira_url, t.jira_key, t.pr_url, t.terminal_address
-              FROM task_events e JOIN tasks t ON t.id = e.task_id JOIN repos r ON r.path = t.repo_path
-              WHERE COALESCE(r.context, 'professional') = 'professional' AND e.ts >= ? AND e.ts < ?
-              ORDER BY e.ts, e.id`,
-        expectIndex: "USING INDEX idx_task_events_ts",
-        noTempBTree: true,
-      },
-      {
         name: "getAmendmentByItem",
         sql: "SELECT * FROM epic_amendments WHERE item_id = ?",
         expectIndex: "USING INDEX idx_epic_amendments_item",
