@@ -112,8 +112,8 @@ never commit screenshots or generated fixture data.
 
 `docs/demo.gif` is the one committed capture. `scripts/record-demo.ts` records
 it from the same fixture: a scripted tour (inbox, task history, plan diff, PRs,
-new task, epics, pull requests, KPI) with a drawn pointer and captions, encoded
-by `ffmpeg`.
+focus view, new task, epics, pull requests, KPI, usage) with a drawn pointer and
+captions, encoded by `ffmpeg`.
 A `.gif` output switches the capture script to that tour:
 
 ```sh
