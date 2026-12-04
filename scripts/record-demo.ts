@@ -1,5 +1,5 @@
 // Record the README demo GIF: a scripted tour of the screenshot fixture
-// (inbox → tasks → epics → pull requests → KPI), captured frame by frame over
+// (inbox → focus view → tasks → epics → pull requests → KPI → usage), captured frame by frame over
 // the Chrome DevTools Protocol and encoded with ffmpeg. Run it through
 // capture-screenshot.sh with a .gif output; never point it at the live app.
 // The tour only selects, types and filters: nothing it clicks dispatches a
@@ -171,6 +171,11 @@ try {
   await click(".item-row", "refresh expired session");
   await shot(2.0);
 
+  await caption("Switch to focus view to handle one item at a time");
+  await click(".focus-toggle", "", "document.querySelector('.focus-bar')");
+  await shot(2.0);
+  await click(".focus-bar button", "Full queue", "!document.querySelector('.focus-bar')");
+
   await caption("Write a task, pick a harness or favorite, dispatch");
   await click(".nav-item", "Tasks", `document.querySelector('textarea[placeholder="What should the agent do?"]')`);
   await click('textarea[placeholder="What should the agent do?"]', "");
@@ -191,6 +196,10 @@ try {
   await caption("Monitor KPIs on a schedule with goals and proposals");
   await click(".nav-item", "KPI", "document.querySelector('.kpi-goal-panel')");
   await shot(2.4);
+
+  await caption("Track quotas, exhaustion forecasts, and spend per epic");
+  await click(".nav-item", "Usage", "document.querySelectorAll('.usage-card').length >= 3 && !document.querySelector('.usage-card[aria-busy]')");
+  await shot(2.2);
 
   await caption("Corral: the work layer over your coding agents");
   await click(".nav-item", "Inbox", `document.querySelectorAll(".item-list .item-row").length >= 5`);
