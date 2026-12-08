@@ -546,6 +546,7 @@ export function PlanView({
           <summary>
             Previous feedback ({revisionReviews.length > 0 ? `${revisionReviews.length} on v${viewingRevision.version}, ` : ""}{allReviews.length} total)
           </summary>
+          <div className="disclosure-body">
           <div className="plan-reviews-list">
             {allReviews.map((rev) => {
               const targetRev = revisions.find((r) => r.id === rev.revision_id);
@@ -570,6 +571,7 @@ export function PlanView({
                 </div>
               );
             })}
+          </div>
           </div>
         </details>
       ) : null}

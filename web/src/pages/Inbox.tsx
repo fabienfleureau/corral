@@ -972,7 +972,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               {selected.context ? (
                 <details className="context-drawer">
                   <summary>{selected.kind === "digest" && !selected.task_id ? "Analysis evidence" : "Recent agent output"}</summary>
-                  <pre className="body-text body-raw">{selected.context}</pre>
+                  <div className="disclosure-body"><pre className="body-text body-raw">{selected.context}</pre></div>
                 </details>
               ) : null}
               {!selected.summary && selected.kind === "question" ? (

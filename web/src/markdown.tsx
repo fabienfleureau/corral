@@ -236,7 +236,7 @@ export function Markdown({ text, className }: { text: string; className?: string
         const key = `b${bi}`;
         switch (block.type) {
           case "details":
-            return <details key={key}><summary>{inline(block.summary, openFile, key)}</summary><Markdown text={block.lines.join("\n")} /></details>;
+            return <details key={key}><summary>{inline(block.summary, openFile, key)}</summary><div className="disclosure-body"><Markdown text={block.lines.join("\n")} /></div></details>;
           case "code":
             return (
               <pre key={key} className="md-code">

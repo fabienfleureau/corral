@@ -177,6 +177,7 @@ export function TaskHistoryDialog({ taskId, title, version = 0, onClose }: { tas
                       {rows.length > 0 ? (
                         <details className="history-detail">
                           <summary>Details</summary>
+                          <div className="disclosure-body">
                           <dl>
                             {rows.map(([key, value]) => (
                               <div className="history-detail-row" key={key}>
@@ -185,6 +186,7 @@ export function TaskHistoryDialog({ taskId, title, version = 0, onClose }: { tas
                               </div>
                             ))}
                           </dl>
+                          </div>
                         </details>
                       ) : null}
                     </div>

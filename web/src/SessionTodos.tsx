@@ -160,12 +160,12 @@ export function SessionTodosPanel({
             aria-label={`${completed} of ${total} omnigent tasks completed`}
           />
         </summary>
-        <div className="session-todos-details-body">
+        <div className="disclosure-body"><div className="session-todos-details-body">
           <div className="session-todos-head">
             <span className="session-todos-stats">{statsText}</span>
           </div>
           {content}
-        </div>
+        </div></div>
       </details>
     );
   }
