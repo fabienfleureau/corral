@@ -8,6 +8,7 @@ import type { AnalysisStatus } from "../api";
 import type { PrWaitSplit, RateCounts, StoppedRunRate, WaitStats } from "../../../shared/improvement-metrics";
 import { favoritesFor, repoContext } from "../favorite-context";
 import type { Favorite, Repo } from "../types";
+import { Callout, MetricChip, type MetricTone } from "../ui";
 import { errText } from "../util";
 
 interface AnalysisPanelProps {
@@ -57,8 +58,8 @@ function AnalysisPanel({ title, intro, subject, status: loadStatus, setSchedule,
       </select>
     </div>
     <p className="muted">Runs while Corral is open. Missed runs start after restart. {status?.lastSuccessMs ? `Last started: ${new Date(status.lastSuccessMs).toLocaleString()}.` : "No analysis started yet."}</p>
-    {status?.error ? <div className="inline-error" role="alert">Last run failed: {status.error}</div> : null}
-    {error ? <div className="inline-error" role="alert">{error}</div> : null}
+    {status?.error ? <Callout tone="danger" role="alert">Last run failed: {status.error}</Callout> : null}
+    {error ? <Callout tone="danger" role="alert">{error}</Callout> : null}
     {message ? <div className="inline-ok" role="status">{message} <a href="#/tasks">Open tasks</a></div> : null}
     <div className="form-foot">
       <button className="btn btn-primary" disabled={busy || !status || status.running} onClick={() => void start()}>
@@ -73,6 +74,16 @@ const DAY = 86_400_000;
 
 function day(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
+}
+
+function ratePercent(c: RateCounts): string {
+  return c.rate === null ? "–" : `${Math.round(c.rate * 100)}%`;
+}
+
+/** Fewer stopped runs after the pivot is the goal: green when the rate fell. */
+function rateTrend(before: RateCounts, after: RateCounts): MetricTone {
+  if (before.rate === null || after.rate === null || after.rate === before.rate) return "neutral";
+  return after.rate < before.rate ? "ok" : "danger";
 }
 
 function rateCell(c: RateCounts) {
@@ -113,8 +124,13 @@ function StoppedRunsPanel() {
         </select>
       </div>
     </div>
-    {error ? <div className="inline-error" role="alert">{error}</div> : null}
+    {error ? <Callout tone="danger" role="alert">{error}</Callout> : null}
     {data ? <>
+      <div className="metric-row" role="group" aria-label="Stopped-run rate, all harnesses">
+        <MetricChip label="Before" value={ratePercent(data.total.before)} title={`${data.total.before.escalations} of ${data.total.before.dispatches} dispatches`} />
+        <MetricChip label="After" tone={rateTrend(data.total.before, data.total.after)} value={ratePercent(data.total.after)} title={`${data.total.after.escalations} of ${data.total.after.dispatches} dispatches`} />
+        <MetricChip label="Dispatches" value={data.total.before.dispatches + data.total.after.dispatches} />
+      </div>
       <div className="improve-table-wrap" tabIndex={0} role="region" aria-labelledby={captionId}>
         <table className="usage-table">
           <caption id={captionId} className="visually-hidden">Stopped-run rate per harness, before and after the pivot</caption>
@@ -180,8 +196,14 @@ function PrWaitPanel() {
         </select>
       </div>
     </div>
-    {error ? <div className="inline-error" role="alert">{error}</div> : null}
+    {error ? <Callout tone="danger" role="alert">{error}</Callout> : null}
     {data ? <>
+      <div className="metric-row" role="group" aria-label="All repositories">
+        <MetricChip label="PRs" value={data.total.prs} />
+        <MetricChip label="Agent p50" tone="accent" value={duration(data.total.agent.p50_ms)} />
+        <MetricChip label="Reviewer p50" tone="accent" value={duration(data.total.reviewer.p50_ms)} />
+        <MetricChip label="Awaiting review" tone={data.total.awaiting_review ? "warn" : "neutral"} value={data.total.awaiting_review} />
+      </div>
       <div className="improve-table-wrap" tabIndex={0} role="region" aria-labelledby={captionId}>
         <table className="usage-table">
           <caption id={captionId} className="visually-hidden">Agent and reviewer time per repository, median and p90</caption>

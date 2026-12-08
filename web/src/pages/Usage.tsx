@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { AgentQuota, PlatformRateLimit, RateLimitWindow, UsageAgent, UsageRange, UsageReport, UsageTotals } from "../types";
 import { errText, formatTs, timeAgo, tokens, usd } from "../util";
-import { Spinner } from "../ui";
+import { Callout, Spinner } from "../ui";
 import { formatQuotaPrediction, quotaPredictionDetail, quotaTone } from "../sidebar-quotas";
 
 export const RANGES: { key: UsageRange; label: string; shortLabel: string }[] = [
@@ -83,8 +83,17 @@ function resetIn(ms: number | null): string {
 export function QuotaCard({ q, loading = false, error }: { q: AgentQuota; loading?: boolean; error?: string | null }) {
   const hasWillHit = !loading && q.windows.some((w) => w.prediction?.status === "will_hit");
   const hasClose = !loading && !hasWillHit && q.windows.some((w) => w.prediction?.status === "close");
+  // Left-edge state: the worst window's tier, or the forecast when it is worse.
+  const worst = loading || q.windows.length === 0 ? null : quotaTone(Math.max(...q.windows.map((w) => w.used_percent)));
+  const edge = loading || worst === null
+    ? undefined
+    : hasWillHit || worst === "hot"
+      ? "danger"
+      : hasClose || worst === "warn"
+        ? "warn"
+        : "ok";
   return (
-    <div className="usage-card" aria-busy={loading || undefined}>
+    <div className="usage-card" data-tone={edge} aria-busy={loading || undefined}>
       <div className="usage-card-head">
         <strong>{AGENT_LABEL[q.agent]}</strong>
         {q.plan ? <span className="badge badge-mute">{q.plan}</span> : null}
@@ -426,7 +435,7 @@ export function UsagePage() {
           </button>
         </div>
 
-        {error ? <div className="inline-error">{error}</div> : null}
+        {error ? <Callout tone="danger" role="alert" className="page-callout">{error}</Callout> : null}
         {report?.scanning ? (
           <div className="pane-note">
             <Spinner label="Reading session usage…" />

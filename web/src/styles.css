@@ -68,6 +68,18 @@
   --brand-ink: #f4ebe0;
   --brand-latch: #e2b553;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  /* Floating paper sheets: in-page surfaces (detail pane, plan diff, grill
+     slides) that sit beside the tactile tiers. A lit top edge and a soft warm
+     drop; tier 1 dialogs keep their offset ink and take only the highlight. */
+  --sheet-radius: 14px;
+  --sheet-radius-sm: 12px;
+  --sheet-highlight: inset 0 1px 0 rgba(255, 252, 245, 0.75);
+  --sheet-shadow: 0 1px 2px rgba(52, 40, 26, 0.06), 0 10px 24px -14px rgba(52, 40, 26, 0.28);
+  /* Callout tones: tint, rule and icon ink per tone. */
+  --tip-ink: #2f5f9e;
+  --tip-soft: color-mix(in srgb, #2f5f9e 10%, #f8f0e6);
+  --insight-ink: #4a6630;
+  --insight-soft: color-mix(in srgb, #56733a 13%, #f8f0e6);
   color-scheme: light dark;
 }
 
@@ -119,6 +131,12 @@
     --brand-tile: linear-gradient(160deg, #3e3125, #1a1410);
     --brand-ink: #efe6d6;
     --brand-latch: #e2b553;
+    --sheet-highlight: inset 0 1px 0 rgba(255, 244, 228, 0.05);
+    --sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 28px -14px rgba(0, 0, 0, 0.6);
+    --tip-ink: #8db3e2;
+    --tip-soft: color-mix(in srgb, #8db3e2 14%, #26231e);
+    --insight-ink: #b5d08f;
+    --insight-soft: color-mix(in srgb, #a3c27a 15%, #26231e);
     color-scheme: dark;
   }
 }
@@ -167,6 +185,12 @@
   --brand-tile: linear-gradient(160deg, #3e3125, #1a1410);
   --brand-ink: #efe6d6;
   --brand-latch: #e2b553;
+  --sheet-highlight: inset 0 1px 0 rgba(255, 244, 228, 0.05);
+  --sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 28px -14px rgba(0, 0, 0, 0.6);
+  --tip-ink: #8db3e2;
+  --tip-soft: color-mix(in srgb, #8db3e2 14%, #26231e);
+  --insight-ink: #b5d08f;
+  --insight-soft: color-mix(in srgb, #a3c27a 15%, #26231e);
   color-scheme: dark;
 }
 
@@ -944,6 +968,141 @@ html.is-resizing * {
   font-size: 12px;
 }
 
+/* Callouts (ADR 0038, UI refresh 2/3): a tinted card led by a bordered square
+   icon tile. Tone sets the tint, the rule and the tile ink; text stays --text
+   so long messages read as body copy, not as colored warnings. No entrance
+   animation: callouts appear on every selection. */
+.callout {
+  --callout-ink: var(--accent-ink);
+  --callout-soft: var(--accent-soft);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 10px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--callout-ink) 28%, transparent);
+  border-radius: var(--sheet-radius-sm);
+  background: var(--callout-soft);
+  box-shadow: var(--sheet-highlight);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.callout-warn {
+  --callout-ink: var(--warn-ink);
+  --callout-soft: var(--warn-soft);
+}
+.callout-danger {
+  --callout-ink: var(--danger-ink);
+  --callout-soft: var(--danger-soft);
+}
+.callout-tip {
+  --callout-ink: var(--tip-ink);
+  --callout-soft: var(--tip-soft);
+}
+.callout-insight {
+  --callout-ink: var(--insight-ink);
+  --callout-soft: var(--insight-soft);
+}
+.callout-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 26px;
+  block-size: 26px;
+  border: 1.4px solid var(--callout-ink);
+  border-radius: 7px;
+  background: var(--bg-sheet);
+  color: var(--callout-ink);
+  box-shadow: 1px 1.5px 0 color-mix(in srgb, var(--callout-ink) 40%, transparent);
+}
+.callout-icon svg {
+  inline-size: 15px;
+  block-size: 15px;
+}
+.callout-body {
+  flex: 1 1 220px;
+  min-inline-size: 0;
+  align-self: center;
+  overflow-wrap: anywhere;
+}
+.callout-body > :is(p, ul, ol) {
+  margin: 0;
+}
+.callout-body > * + * {
+  margin-top: 4px;
+}
+.callout-title {
+  display: block;
+  color: var(--callout-ink);
+  font-weight: 600;
+}
+.callout-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+  align-self: center;
+}
+
+/* Empty states: a quiet callout centered in the pane. */
+.empty-state {
+  justify-content: center;
+  margin: 20px auto;
+  max-inline-size: 420px;
+  color: var(--muted);
+}
+.empty-state .callout-body {
+  flex: 0 1 auto;
+}
+
+/* Status and metric chips: a 3px colored left edge, a mono micro-eyebrow and a
+   tabular value, so numbers line up across a row of chips. */
+.metric-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.metric-chip {
+  --metric-edge: var(--border-strong);
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+  padding: 5px 10px 6px 9px;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--metric-edge);
+  border-radius: 8px;
+  background: var(--bg-sheet);
+  box-shadow: var(--sheet-highlight);
+  vertical-align: middle;
+}
+.metric-ok { --metric-edge: var(--sig-green); }
+.metric-warn { --metric-edge: var(--sig-orange); }
+.metric-danger { --metric-edge: var(--sig-red); }
+.metric-accent { --metric-edge: var(--accent); }
+.metric-chip-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.metric-chip-value {
+  min-inline-size: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -1551,7 +1710,7 @@ select:focus {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 28px;
+  padding: 9px 32px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-sunken);
   font-size: 12.5px;
@@ -1657,6 +1816,12 @@ select:focus {
 
 /* The body owns the scroll: a long description must not shrink the reply and
    action buttons. */
+/* Hybrid density: the queue stays a compact list on the canvas, the detail
+   floats beside it as a paper sheet with airier padding. */
+.inbox-page {
+  background: var(--bg-canvas);
+}
+
 .detail-pane {
   flex: 1;
   min-width: 0;
@@ -1664,28 +1829,16 @@ select:focus {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--bg);
+  margin: 10px 12px 12px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--sheet-radius);
+  background: var(--bg-sheet);
+  box-shadow: var(--sheet-highlight), var(--sheet-shadow);
 }
 
 .plan-approve-notice {
   flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 28px;
-  border-bottom: 1px solid var(--border);
-  font-size: 12.5px;
-}
-
-.plan-approve-notice-ok {
-  background: var(--ok-soft);
-  color: var(--ok-ink);
-}
-
-.plan-approve-notice-warn {
-  background: var(--warn-soft);
-  color: var(--warn-ink);
+  margin: 12px 16px 0;
 }
 
 .plan-approve-notice a {
@@ -1693,10 +1846,30 @@ select:focus {
   font-weight: 500;
 }
 
+.quota-pause-callout {
+  margin-bottom: 16px;
+}
+
+.list-error {
+  margin: 10px 12px 0;
+}
+
+.action-error {
+  margin-top: 12px;
+}
+
+.page-callout {
+  margin-bottom: 12px;
+}
+
+.history-callout {
+  margin-top: 12px;
+}
+
 .detail-head {
   flex: none;
   border-bottom: 1px solid var(--border);
-  padding: 24px 28px 12px;
+  padding: 26px 32px 14px;
 }
 
 .detail-title-row {
@@ -1850,7 +2023,7 @@ select:focus {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px 28px;
+  padding: 18px 32px;
 }
 
 .body-text {
@@ -1881,8 +2054,8 @@ select:focus {
 .detail-actions {
   flex: none;
   border-top: 1px solid var(--border);
-  background: var(--bg);
-  padding: 16px 28px 24px;
+  background: var(--bg-sheet);
+  padding: 18px 32px 26px;
 }
 
 /* A round of interview questions must not squeeze the description above it. */
@@ -2125,9 +2298,26 @@ select:focus {
 }
 
 .task-group-title {
+  min-inline-size: 0;
   font-family: var(--font-mono);
   font-size: 12.5px;
   font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* Status header: one left-bar chip per status present in the repo group. */
+.task-group-stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+.task-group-stats .metric-chip {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 6px;
+  padding-block: 3px;
 }
 
 .task-group-body {
@@ -2767,8 +2957,7 @@ select:focus {
 }
 
 .plan-rev-group,
-.plan-header-actions,
-.plan-banner-actions {
+.plan-header-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2797,29 +2986,6 @@ select:focus {
   font: inherit;
 }
 
-.plan-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  font-size: 13px;
-}
-
-.plan-older-banner {
-  background: var(--warn-soft);
-  color: var(--warn-ink);
-  border: 1px solid color-mix(in srgb, var(--warn-ink) 28%, transparent);
-}
-
-.plan-stale-notice {
-  background: var(--danger-soft);
-  color: var(--danger-ink);
-  border: 1px solid color-mix(in srgb, var(--danger-ink) 32%, transparent);
-}
-
 .plan-hint {
   margin: 0 0 10px;
   font-size: 13px;
@@ -2832,10 +2998,11 @@ select:focus {
 }
 
 .plan-section {
-  padding: 12px 14px;
+  padding: 14px 16px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg);
+  border-radius: var(--sheet-radius-sm);
+  background: var(--bg-sheet);
+  box-shadow: var(--sheet-highlight), var(--sheet-shadow);
 }
 
 .plan-section-heading {
@@ -2873,9 +3040,10 @@ select:focus {
 
 .plan-diff {
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--sheet-radius-sm);
   overflow: hidden;
-  background: var(--bg);
+  background: var(--bg-sheet);
+  box-shadow: var(--sheet-highlight), var(--sheet-shadow);
 }
 
 .plan-diff-summary {
@@ -3000,7 +3168,7 @@ select:focus {
 .plan-review-entry {
   padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 10px;
   background: var(--bg-sunken);
 }
 
@@ -3035,10 +3203,11 @@ select:focus {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px;
+  padding: 16px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--sheet-radius-sm);
   background: var(--bg-sunken);
+  box-shadow: var(--sheet-highlight);
 }
 
 .plan-draft-title {
@@ -3310,16 +3479,24 @@ select:focus {
   background: var(--sig-red);
 }
 
-.pull-status.pull-green {
-  color: var(--sig-green);
+/* Readiness chip in a PR row: label and reason on one line. The row keeps its
+   colored edge for scanning; the chip names the signal. */
+.pull-status {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 6px;
+  padding-block: 2px 3px;
+}
+.pull-status .metric-chip-value {
+  font-family: var(--font-sans);
+  font-weight: 500;
 }
 
-.pull-status.pull-orange {
-  color: var(--sig-orange);
+.pull-summary {
+  margin-bottom: 12px;
 }
-
-.pull-status.pull-red {
-  color: var(--sig-red);
+.pull-summary .metric-chip {
+  min-inline-size: 104px;
 }
 
 /* settings tabs */
@@ -3625,9 +3802,33 @@ select:focus {
 .usage-quota-label {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
   flex-wrap: wrap;
   gap: 2px 8px;
   font-size: 12px;
+}
+
+/* Quota and overview cards read as left-bar metric chips (ADR 0038, UI
+   refresh 2/3): the edge carries the state, the eyebrow names the metric. */
+.usage-quota-grid > .usage-card,
+.usage-stats > .usage-card {
+  --metric-edge: var(--border-strong);
+  border-inline-start: 3px solid var(--metric-edge);
+  background: var(--bg-sheet);
+  box-shadow: var(--sheet-highlight), var(--shadow);
+}
+.usage-stats > .usage-card { --metric-edge: var(--accent); }
+.usage-card[data-tone="ok"] { --metric-edge: var(--sig-green); }
+.usage-card[data-tone="warn"] { --metric-edge: var(--sig-orange); }
+.usage-card[data-tone="danger"] { --metric-edge: var(--sig-red); }
+.usage-stat-head > :first-child,
+.usage-quota-label > :first-child {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
 }
 .usage-bar {
   position: relative;
@@ -3895,7 +4096,8 @@ select:focus {
   scroll-snap-type: x mandatory;
   overscroll-behavior-x: contain;
   touch-action: manipulation;
-  padding-bottom: 6px;
+  /* Room for the slide's sheet shadow inside the scroller's clip. */
+  padding-bottom: 10px;
 }
 
 .grill-slide {
@@ -3909,10 +4111,11 @@ select:focus {
   max-height: min(26vh, 240px);
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding: 12px 14px;
+  padding: 14px 16px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-sunken);
+  border-radius: var(--sheet-radius-sm);
+  background: var(--bg-sheet);
+  box-shadow: var(--sheet-highlight), var(--sheet-shadow);
 }
 
 .grill-slide-head {
@@ -3935,12 +4138,7 @@ select:focus {
 }
 
 .grill-recommendation {
-  margin: 10px 0 0;
-  padding: 8px 10px;
-  border-left: 3px solid var(--accent);
-  background: var(--accent-soft);
-  font-size: 12.5px;
-  line-height: 1.45;
+  margin-top: 10px;
 }
 
 .grill-slide fieldset {
@@ -4125,7 +4323,7 @@ select:focus {
   border-radius: 14px;
   background: var(--bg-sheet);
   color: var(--text);
-  box-shadow: 3px 4px 0 var(--drop);
+  box-shadow: var(--sheet-highlight), 3px 4px 0 var(--drop);
   overscroll-behavior: contain;
 }
 .history-dialog::backdrop {
@@ -4142,7 +4340,7 @@ select:focus {
   border-radius: 14px;
   background: var(--bg-sheet);
   color: var(--text);
-  box-shadow: 3px 4px 0 var(--drop);
+  box-shadow: var(--sheet-highlight), 3px 4px 0 var(--drop);
   overscroll-behavior: contain;
 }
 .markdown-file-dialog::backdrop {
@@ -4166,7 +4364,7 @@ select:focus {
   border-radius: 14px;
   background: var(--bg-sheet);
   color: var(--text);
-  box-shadow: 3px 4px 0 var(--drop);
+  box-shadow: var(--sheet-highlight), 3px 4px 0 var(--drop);
   overscroll-behavior: contain;
 }
 .grill-dialog::backdrop {
@@ -4186,10 +4384,11 @@ select:focus {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding: 16px 18px 12px;
+  padding: 18px 22px 14px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg);
-  border-radius: 14px 14px 0 0;
+  background: var(--bg-sheet);
+  border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
+  box-shadow: var(--sheet-highlight);
 }
 .history-head-actions {
   display: flex;
@@ -4214,7 +4413,7 @@ select:focus {
 }
 
 .history-body {
-  padding: 4px 18px 18px;
+  padding: 6px 22px 22px;
   overflow-y: auto;
   max-height: calc(min(78vh, 860px) - 66px);
 }
@@ -4495,6 +4694,19 @@ select:focus {
   column-gap: 16px;
 }
 .kpi-overview { padding: 18px 20px; }
+/* The measured value as a large left-bar metric chip. */
+.kpi-measure {
+  display: grid;
+  gap: 2px;
+  justify-self: start;
+  align-self: flex-start;
+  padding: 8px 16px 10px 13px;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: var(--sheet-radius-sm);
+  background: var(--bg-sheet);
+  box-shadow: var(--sheet-highlight), var(--sheet-shadow);
+}
 .kpi-value,
 .kpi-unavailable {
   margin: 0;
@@ -4548,7 +4760,7 @@ select:focus {
 .kpi-definition .kpi-goal-direction label { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 .kpi-definition .kpi-goal-direction input { inline-size: auto; margin: 0; }
 .kpi-goal-panel { display: grid; gap: 8px; }
-.kpi-goal-target { margin: 0; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kpi-goal-target .metric-chip-value { font-size: 15px; }
 .kpi-goal-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .kpi-goal-progress progress { inline-size: min(240px, 100%); accent-color: var(--accent); }
 .kpi-goal-chart { inline-size: 100%; block-size: 80px; overflow: visible; }
@@ -5218,10 +5430,10 @@ kbd,
 .sidebar-quota-pct,
 .usage-window,
 .usage-big,
+.usage-quota-label .muted,
 .usage-table .num,
 .history-time,
 .kpi-value,
-.kpi-goal-target,
 .chip-facts,
 .model-facts-values {
   font-family: var(--font-mono);

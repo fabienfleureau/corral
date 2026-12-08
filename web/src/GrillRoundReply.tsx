@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { GrillQuestion } from "./grill-format";
 import { Markdown } from "./markdown";
+import { Callout } from "./ui";
 
 function nearestSlide(track: HTMLElement): number {
   const center = track.scrollLeft + track.clientWidth / 2;
@@ -112,7 +113,7 @@ export function GrillRoundReply({ questions, disabled, onSend }: {
             <span className="muted">{i + 1} / {questions.length}</span>
           </div>
           <Markdown text={q.prompt} className="grill-prompt" />
-          {q.recommendation ? <p className="grill-recommendation"><strong>Recommendation:</strong> {q.recommendation}</p> : null}
+          {q.recommendation ? <Callout tone="insight" className="grill-recommendation"><p><strong className="callout-title">Recommendation</strong>{q.recommendation}</p></Callout> : null}
           <fieldset disabled={disabled}>
             <legend className="visually-hidden">Answers for {q.id}</legend>
             {(q.recommendation ? ["Yes — accept recommendation", ...q.choices] : q.choices).map((choice) => <label className="grill-choice" key={choice}>

@@ -21,7 +21,7 @@ import type { HarnessModels, ModelFactsReport, ModelSelection } from "../model-i
 import { favoritesFor, repoContext } from "../favorite-context";
 import { reviewerBlocked, reviewerBySummary, reviewerOptionLabel } from "../reviewers";
 import { errText, formatTs, isPrUrl, prLabel, shortWhen, timeAgo } from "../util";
-import { Chevron, ExternalLinkIcon, Spinner } from "../ui";
+import { Callout, Chevron, ExternalLinkIcon, MetricChip, Spinner, type MetricTone } from "../ui";
 import { batchImportItems } from "../jira-import";
 import type { ImportSettings } from "../jira-import";
 import { taskFocusFromHash, taskPrefillFromHash } from "../selection-task";
@@ -258,7 +258,12 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
         >
           <Chevron open={open} />
           <span className="task-group-title">{label}</span>
-          <span className="badge">{members.length}</span>
+          <span className="task-group-stats">
+            {GROUP_STATUSES.map(({ status, label: statusLabel, tone }) => {
+              const count = members.filter((t) => t.status === status).length;
+              return count ? <MetricChip key={status} label={statusLabel} value={count} tone={tone} /> : null;
+            })}
+          </span>
         </div>
         {open ? (
           <div className="task-group-body">
@@ -312,15 +317,15 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
           onUnpin={togglePin}
         />
 
-        {error ? <div className="inline-error">{error}</div> : null}
+        {error ? <Callout tone="danger" role="alert" className="page-callout">{error}</Callout> : null}
         {loading && tasks.length === 0 ? (
           <div className="pane-note">
             <Spinner label="Loading…" />
           </div>
         ) : tasks.length === 0 ? (
-          <div className="pane-note">No tasks yet. Create one or import from Jira.</div>
+          <Callout tone="tip" className="empty-state">No tasks yet. Create one or import from Jira.</Callout>
         ) : visibleTasks.length === 0 ? (
-          <div className="pane-note">All tasks are done or archived. Check “Show done &amp; archived” to view them.</div>
+          <Callout tone="tip" className="empty-state">All tasks are done or archived. Check “Show done &amp; archived” to view them.</Callout>
         ) : (
           <div className="task-groups">
             {groups.map(([key, members]) =>
@@ -384,10 +389,14 @@ export function TasksPage({ eventVersion, refresh }: { eventVersion: number; ref
         />
       ) : null}
       {workflowNotice ? (
-        <div className={`plan-approve-notice plan-approve-notice-${workflowNotice.kind}`} role={workflowNotice.kind === "warn" ? "alert" : "status"}>
-          <span>{workflowNotice.text}</span>
-          <button type="button" className="btn" onClick={() => setWorkflowNotice(null)}>Dismiss</button>
-        </div>
+        <Callout
+          tone={workflowNotice.kind === "warn" ? "warn" : "insight"}
+          role={workflowNotice.kind === "warn" ? "alert" : "status"}
+          className="plan-approve-notice"
+          actions={<button type="button" className="btn" onClick={() => setWorkflowNotice(null)}>Dismiss</button>}
+        >
+          <p>{workflowNotice.text}</p>
+        </Callout>
       ) : null}
     </div>
   );
@@ -913,6 +922,14 @@ function parentLabel(tasks: Task[], id: string): string {
   return parent ? (parent.title.trim() || firstLine(parent.prompt) || "spec") : "plan";
 }
 
+/** Status chips in a repo group's header, in lifecycle order. */
+const GROUP_STATUSES: readonly { status: Task["status"]; label: string; tone: MetricTone }[] = [
+  { status: "open", label: "open", tone: "warn" },
+  { status: "dispatched", label: "in progress", tone: "accent" },
+  { status: "done", label: "done", tone: "ok" },
+  { status: "archived", label: "archived", tone: "neutral" },
+];
+
 function repeatLabel(tasks: Task[], id: string): string {
   const done = tasks.find((t) => t.id === id);
   const label = done ? (done.title.trim() || firstLine(done.prompt)) : "";
@@ -1230,12 +1247,11 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
         )}
       </div>}
       {mismatch ? (
-        <p className="inline-warn" role="status">
-          <span>{mismatch.reason === "named"
+        <Callout tone="warn" role="status" actions={<button type="button" className="btn" onClick={() => setManualRepo(mismatch.path)}>Use {mismatch.name}</button>}>
+          <p>{mismatch.reason === "named"
             ? <>This prompt names <b>{mismatch.name}</b>, not the selected repo.</>
-            : <>This prompt uses words from <b>{mismatch.name}</b> tasks ({mismatch.terms.slice(0, 4).join(", ")}), none from the selected repo.</>}</span>
-          <button type="button" className="btn" onClick={() => setManualRepo(mismatch.path)}>Use {mismatch.name}</button>
-        </p>
+            : <>This prompt uses words from <b>{mismatch.name}</b> tasks ({mismatch.terms.slice(0, 4).join(", ")}), none from the selected repo.</>}</p>
+        </Callout>
       ) : null}
       {favorites.length > 0 ? <div className="field"><FavoritesTitle context={formContext} /><div className="chip-row">{shownFavorites.length === 0 ? <span className="muted">No {formContext} favorites</span> : null}{shownFavorites.map((f, i) => (
         <FavoriteChip
@@ -1276,7 +1292,7 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
         providers: providerModels,
         now,
       })} />
-      {error ? <div className="inline-error">{error}</div> : null}
+      {error ? <Callout tone="danger" role="alert">{error}</Callout> : null}
       <div className="form-foot">
         <button className="btn btn-primary" onClick={() => void submit(true)} disabled={busy || !hasContent || !selectedTarget || (!!agent && !(agentOptions[selectedTarget] ?? []).some((a) => a.id === agent)) || !(spec ? folderPath.trim() : selectedRepo === "__custom__" ? repoPath.trim() : selectedRepo)}>
           Create and dispatch
@@ -1431,7 +1447,7 @@ function JiraImport({ repos, targets, quotas, agentOptions, catalog, modelFacts,
           </button>
         </div>
       )}
-      {error ? <div className="inline-error">{error}</div> : null}
+      {error ? <Callout tone="danger" role="alert">{error}</Callout> : null}
       {msg ? <div className="inline-ok">{msg}</div> : null}
       {results === null ? null : reviewing ? (
         <>

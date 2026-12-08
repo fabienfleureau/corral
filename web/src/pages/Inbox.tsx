@@ -5,7 +5,7 @@ import type { KeyboardEvent } from "react";
 import { ApiError, api } from "../api";
 import type { Item, Repo, SessionInfo, Task, TrackedTerminal } from "../types";
 import { errText, formatTs, itemPrUrl, prLabel, shortWhen, snoozeUntil, timeAgo } from "../util";
-import { ExternalLinkIcon, FocusIcon, JiraPill, KindIcon, RefreshIcon, Spinner } from "../ui";
+import { Callout, ExternalLinkIcon, MetricChip, FocusIcon, JiraPill, KindIcon, RefreshIcon, Spinner } from "../ui";
 import { Markdown } from "../markdown";
 import { ItemBody } from "../item-body";
 import { PlanView, type PlanStaleConflict } from "../PlanView";
@@ -104,6 +104,20 @@ function AgentRunBadge({ status }: { status: AgentRunStatus }) {
         ? "Omnigent session stopped while this task is still dispatched."
         : "No Omnigent session status is available for this task.";
   return <span className={`badge badge-agent-${status}`} title={title}>{label}</span>;
+}
+
+/** Block-level twin of the "paused on quota" badge for the task detail: the
+ *  run is parked, not stopped, so the human should not restart it. */
+function QuotaPauseCallout({ until }: { until: number | null }) {
+  return (
+    <Callout tone="warn" role="status" className="quota-pause-callout">
+      <strong className="callout-title">Paused on quota</strong>
+      <p>
+        The provider's quota or rate limit stopped this run. Corral parks the task and resumes it automatically when headroom returns
+        {until ? <>; next check <time dateTime={new Date(until).toISOString()} title={formatTs(until)}>{shortWhen(until)}</time></> : null}.
+      </p>
+    </Callout>
+  );
 }
 
 /** Force refresh: re-check the task's PR/MR now and hand any unaddressed
@@ -628,7 +642,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
           onSelect={selectInboxEntry}
           onUnpin={togglePin}
         />
-        {error ? <div className="inline-error">{error}</div> : null}
+        {error ? <Callout tone="danger" role="alert" className="list-error">{error}</Callout> : null}
         <div className="item-list">
           {statusFilter === "in-progress" && inProgressTasks.map((task) => {
             const location = taskLocation(task, repos);
@@ -667,7 +681,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               <Spinner label="Loading…" />
             </div>
           ) : items.length === 0 && (statusFilter !== "in-progress" || inProgressTasks.length === 0) ? (
-            <div className="pane-note">{statusFilter === "open" ? "Nothing needs you." : "Nothing here."}</div>
+            <Callout tone="tip" className="empty-state">{statusFilter === "open" ? "Nothing needs you." : "Nothing here."}</Callout>
           ) : (
             items.map((item) => {
               const needsYou = item.status === "open" && (item.kind === "question" || item.kind === "plan" || item.kind === "launch" || item.kind === "amendment" || item.kind === "escalation");
@@ -802,17 +816,20 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
           </div>
         ) : null}
         {planNotice ? (
-          <div
-            className={`plan-approve-notice plan-approve-notice-${planNotice.kind}`}
+          <Callout
+            tone={planNotice.kind === "warn" ? "warn" : "insight"}
             role={planNotice.kind === "warn" ? "alert" : "status"}
+            className="plan-approve-notice"
+            actions={
+              <button type="button" className="btn" onClick={() => setPlanNotice(null)}>
+                Dismiss
+              </button>
+            }
           >
-            <span>
+            <p>
               {planNotice.text} <a href="#/tasks">Open tasks</a>
-            </span>
-            <button type="button" className="btn" onClick={() => setPlanNotice(null)}>
-              Dismiss
-            </button>
-          </div>
+            </p>
+          </Callout>
         ) : null}
         {selectedTask ? (
           <>
@@ -841,6 +858,9 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               </div>
             </div>
             <div className="detail-body">
+              {agentRunStatus(selectedTask, sessions, terminals) === "paused" ? (
+                <QuotaPauseCallout until={terminals.find((t) => selectedTask.terminal_address ? t.address === selectedTask.terminal_address : t.task_id === selectedTask.id)?.paused_until_ms ?? null} />
+              ) : null}
               {selectedTask.session_todos?.length ? <SessionTodosPanel todos={selectedTask.session_todos} /> : null}
               <div className="detail-task-description" data-task-description="true">
                 <Markdown text={selectedTask.prompt} className="body-text" />
@@ -859,17 +879,17 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   Archive task
                 </button>
               </div>
-              {actionError ? <div className="inline-error">{actionError}</div> : null}
+              {actionError ? <Callout tone="danger" role="alert" className="action-error">{actionError}</Callout> : null}
             </div>
           </>
         ) : !selected ? (
-          <div className="pane-note">
+          <Callout tone="tip" className="empty-state">
             {focusMode
               ? skippedFocusIds.length > 0 && openItems.length > 0
                 ? "Nothing left to start here. Open the full queue to pick one yourself."
                 : "Nothing needs you."
               : "Select an item to review it."}
-          </div>
+          </Callout>
         ) : (
           <>
             <div className="detail-head">
@@ -896,11 +916,15 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                 {selected.kind === "pr" && selected.status === "open" ? (
                   <>
                     {selected.handling === 1 ? (
-                      <span className="badge badge-mine">agent working — {selected.summary || "PR loop"}</span>
+                      <MetricChip label="PR readiness" tone="accent" value={`agent working — ${selected.summary || "PR loop"}`} />
                     ) : selected.ready === 1 ? (
-                      <span className={`badge ${selected.summary === "ready to merge" ? "badge-ready" : "badge-mine"}`}>{selected.summary === "ready to merge" ? "ready to merge" : "ready for review"}</span>
+                      <MetricChip
+                        label="PR readiness"
+                        tone={selected.summary === "ready to merge" ? "ok" : "accent"}
+                        value={selected.summary === "ready to merge" ? "ready to merge" : "ready for review"}
+                      />
                     ) : (
-                      <span className="badge badge-wait">needs work — {selected.summary || "see body"}</span>
+                      <MetricChip label="PR readiness" tone="warn" value={`needs work — ${selected.summary || "see body"}`} />
                     )}
                     <PrTriageBadge raw={selected.triage} detailed />
                   </>
@@ -1078,7 +1102,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                   onClose={() => setReminderOpen(false)}
                 />
               ) : null}
-              {actionError ? <div className="inline-error">{actionError}</div> : null}
+              {actionError ? <Callout tone="danger" role="alert" className="action-error">{actionError}</Callout> : null}
               {attachCmd ? (
                 <div className="inline-ok">
                   Open it yourself: <code className="mono">{attachCmd}</code>
@@ -1208,10 +1232,14 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
         />
       ) : null}
       {workflowNotice ? (
-        <div className={`plan-approve-notice plan-approve-notice-${workflowNotice.kind}`} role={workflowNotice.kind === "warn" ? "alert" : "status"}>
-          <span>{workflowNotice.text}</span>
-          <button type="button" className="btn" onClick={() => setWorkflowNotice(null)}>Dismiss</button>
-        </div>
+        <Callout
+          tone={workflowNotice.kind === "warn" ? "warn" : "insight"}
+          role={workflowNotice.kind === "warn" ? "alert" : "status"}
+          className="plan-approve-notice"
+          actions={<button type="button" className="btn" onClick={() => setWorkflowNotice(null)}>Dismiss</button>}
+        >
+          <p>{workflowNotice.text}</p>
+        </Callout>
       ) : null}
     </div>
   );
