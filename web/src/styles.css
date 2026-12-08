@@ -1,112 +1,172 @@
-/* Corral — dense "mail app" UI. Neutral palette. Light is the default theme;
-   dark is opt-in (explicitly, or "system" following the OS). */
+/* Corral — dense "mail app" UI on warm paper. Light ("Warm Paper") is the
+   default theme; dark ("Warm Charcoal") is opt-in, explicitly or as "system"
+   following the OS. Design language: docs/adr/0038-warm-paper-design-language.md.
+
+   Surfaces: --bg-canvas (page) < --bg-sunken (wells) < --bg (cards, panes)
+   < --bg-sheet (dialogs, popovers). --primary is the sage fill for primary
+   CTAs and the active nav item; --accent is the stronger olive for lines,
+   focus rings and charts, where pale sage would fall under 3:1. */
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  /* Latin subset, v24 (OFL, see /fonts/JetBrainsMono-OFL.txt). The version is
+     in the name because the service worker caches /fonts cache-first. */
+  src: url("/fonts/jetbrains-mono-v24-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 
 :root {
-  --bg: #ffffff;
-  --bg-sunken: #f4f5f7;
-  --bg-hover: #eef0f3;
-  --chip-bg: #e9ecef;
-  --code-bg: #f1f3f5;
-  --border: #dfe3e8;
-  --text: #1b1e23;
-  --muted: #69707a;
-  --faint: #9aa1aa;
-  --accent: #3b53c4;
-  --accent-contrast: #ffffff;
-  --accent-ink: #2f47b5;
-  --accent-soft: #e7ecfb;
-  --danger-ink: #b23535;
-  --danger-soft: #fae8e8;
-  --warn-ink: #8a6116;
-  --warn-soft: #faf0da;
-  --ok-ink: #26734d;
-  --ok-soft: #e2f2e9;
-  --shadow: 0 1px 2px rgba(16, 20, 26, 0.06);
-  --sig-green: #1f7a46;
-  --sig-orange: #8f5f00;
-  --sig-red: #c13030;
-  --sig-blue: #2f5fb8;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --bg-canvas: #f4ebe0;
+  --bg-sunken: #f7efe4;
+  --bg: #f8f0e6;
+  --bg-sheet: #f9f2e8;
+  --bg-hover: #ede3d5;
+  --chip-bg: #ebe1d3;
+  --code-bg: #efe6d9;
+  --border: #ddd3c5;
+  --border-strong: #c6bbac;
+  --text: #1d1b18;
+  --text-soft: #34302b;
+  --muted: #6f6961;
+  --faint: #958c80;
+  --primary: #cfe3b2;
+  --primary-hover: #c4dba3;
+  --primary-ink: #1d1b18;
+  --accent: #56733a;
+  --accent-ink: #4a6630;
+  --accent-soft: #e5e8cf;
+  --on-danger: #ffffff;
+  --danger-ink: #a8322c;
+  --danger-soft: color-mix(in srgb, #a8322c 12%, #f8f0e6);
+  --warn-ink: #83580f;
+  --warn-soft: color-mix(in srgb, #b07a1a 16%, #f8f0e6);
+  --ok-ink: #236535;
+  --ok-soft: color-mix(in srgb, #2a7a3d 12%, #f8f0e6);
+  --shadow: 0 1px 2px rgba(52, 40, 26, 0.08);
+  --overlay-shadow: 0 8px 24px rgba(52, 40, 26, 0.14);
+  --backdrop: rgba(29, 27, 24, 0.4);
+  --sig-green: #2a7a3d;
+  --sig-orange: #a65208;
+  --sig-red: #b3302b;
+  --sig-blue: #2f5f9e;
+  --sig-violet: #7a55b8;
   /* Quota tiers: green → yellow → orange → red. --sig-orange reads as amber, too close to yellow. */
-  --tier-yellow: #a07d00;
-  --tier-orange: #c4520a;
-  --tier-yellow-ink: #7a5f00;
-  --brand-tile: linear-gradient(160deg, #4a63d6, #3549b4);
-  --brand-ink: #ffffff;
-  --brand-latch: #ffc857;
+  --tier-yellow: #9a7400;
+  --tier-orange: #c0560f;
+  --tier-yellow-ink: #755800;
+  /* Tactile edges (ADR 0038): ink outlines and hard offset drops. */
+  --edge: #1d1b18;
+  --edge-soft: #a89c8b;
+  --drop: #1d1b18;
+  --brand-tile: linear-gradient(160deg, #4a3a2c, #2b2119);
+  --brand-ink: #f4ebe0;
+  --brand-latch: #e2b553;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   color-scheme: light dark;
 }
 
-/* Dark palette: explicit choice, or the OS when the theme is "system".
-   Mirrors omnigent's GitHub dark theme (web/src/themePalettes.generated.css,
-   `.dark[data-theme="github"]`); keep both dark blocks in sync. */
+/* Dark palette ("Warm Charcoal"): explicit choice, or the OS when the theme is
+   "system". Keep both dark blocks in sync. It intentionally no longer mirrors
+   omnigent's GitHub dark theme (ADR 0038). */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not([data-theme="dark"]) {
-    --bg: #0d1117;
-    --bg-sunken: #161b22;
-    --bg-hover: #21262d;
-    --chip-bg: #21262d;
-    --code-bg: #1c2128;
-    --border: #30363d;
-    --text: #e6edf3;
-    --muted: #9ea7b3;
-    --faint: #8b949e;
-    --accent: #58a6ff;
-    --accent-contrast: #0d1117;
-    --accent-ink: #58a6ff;
-    --accent-soft: #121d2f;
-    --danger-ink: #e65b77;
-    --danger-soft: color-mix(in srgb, #f04858 18%, #0d1117);
-    --warn-ink: #d4972a;
-    --warn-soft: color-mix(in srgb, #d4972a 18%, #0d1117);
-    --ok-ink: #2ea65c;
-    --ok-soft: color-mix(in srgb, #2ea65c 18%, #0d1117);
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-    --sig-green: #3fb96e;
-    --sig-orange: #e5a634;
-    --sig-red: #ff7b72;
-    --sig-blue: #79b8ff;
-    --tier-yellow: #e3c341;
-    --tier-orange: #f0883e;
-    --tier-yellow-ink: #e3c341;
-    --brand-tile: linear-gradient(160deg, #3c4f79, #26334f);
-    --brand-ink: #f2f6fc;
-    --brand-latch: #ffc857;
+    --bg-canvas: #211e1a;
+    --bg-sunken: #25211c;
+    --bg: #26231e;
+    --bg-sheet: #28241f;
+    --bg-hover: #302b25;
+    --chip-bg: #322d26;
+    --code-bg: #2c2822;
+    --border: #342f28;
+    --border-strong: #4f473d;
+    --text: #efe6d6;
+    --text-soft: #ddd3c2;
+    --muted: #a3998b;
+    --faint: #83796c;
+    --primary: #3f4c2b;
+    --primary-hover: #4a5933;
+    --primary-ink: #efe6d6;
+    --accent: #a3c27a;
+    --accent-ink: #b5d08f;
+    --accent-soft: #323a26;
+    --on-danger: #1d1b18;
+    --danger-ink: #ec8273;
+    --danger-soft: color-mix(in srgb, #ec8273 18%, #26231e);
+    --warn-ink: #dcaa4f;
+    --warn-soft: color-mix(in srgb, #dcaa4f 18%, #26231e);
+    --ok-ink: #5cbf60;
+    --ok-soft: color-mix(in srgb, #4caf50 18%, #26231e);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --overlay-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    --backdrop: rgba(10, 8, 6, 0.6);
+    --sig-green: #4caf50;
+    --sig-orange: #ec9a4e;
+    --sig-red: #f08070;
+    --sig-blue: #8db3e2;
+    --sig-violet: #b79ae6;
+    --tier-yellow: #d9b84a;
+    --tier-orange: #ee8f4c;
+    --tier-yellow-ink: #d9b84a;
+    --edge: #8a7f70;
+    --edge-soft: #5e5549;
+    --drop: #0c0a08;
+    --brand-tile: linear-gradient(160deg, #3e3125, #1a1410);
+    --brand-ink: #efe6d6;
+    --brand-latch: #e2b553;
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --bg: #0d1117;
-  --bg-sunken: #161b22;
-  --bg-hover: #21262d;
-  --chip-bg: #21262d;
-  --code-bg: #1c2128;
-  --border: #30363d;
-  --text: #e6edf3;
-  --muted: #9ea7b3;
-  --faint: #8b949e;
-  --accent: #58a6ff;
-  --accent-contrast: #0d1117;
-  --accent-ink: #58a6ff;
-  --accent-soft: #121d2f;
-  --danger-ink: #e65b77;
-  --danger-soft: color-mix(in srgb, #f04858 18%, #0d1117);
-  --warn-ink: #d4972a;
-  --warn-soft: color-mix(in srgb, #d4972a 18%, #0d1117);
-  --ok-ink: #2ea65c;
-  --ok-soft: color-mix(in srgb, #2ea65c 18%, #0d1117);
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --sig-green: #3fb96e;
-  --sig-orange: #e5a634;
-  --sig-red: #ff7b72;
-  --sig-blue: #79b8ff;
-  --tier-yellow: #e3c341;
-  --tier-orange: #f0883e;
-  --tier-yellow-ink: #e3c341;
-  --brand-tile: linear-gradient(160deg, #3c4f79, #26334f);
-  --brand-ink: #f2f6fc;
-  --brand-latch: #ffc857;
+  --bg-canvas: #211e1a;
+  --bg-sunken: #25211c;
+  --bg: #26231e;
+  --bg-sheet: #28241f;
+  --bg-hover: #302b25;
+  --chip-bg: #322d26;
+  --code-bg: #2c2822;
+  --border: #342f28;
+  --border-strong: #4f473d;
+  --text: #efe6d6;
+  --text-soft: #ddd3c2;
+  --muted: #a3998b;
+  --faint: #83796c;
+  --primary: #3f4c2b;
+  --primary-hover: #4a5933;
+  --primary-ink: #efe6d6;
+  --accent: #a3c27a;
+  --accent-ink: #b5d08f;
+  --accent-soft: #323a26;
+  --on-danger: #1d1b18;
+  --danger-ink: #ec8273;
+  --danger-soft: color-mix(in srgb, #ec8273 18%, #26231e);
+  --warn-ink: #dcaa4f;
+  --warn-soft: color-mix(in srgb, #dcaa4f 18%, #26231e);
+  --ok-ink: #5cbf60;
+  --ok-soft: color-mix(in srgb, #4caf50 18%, #26231e);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --overlay-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  --backdrop: rgba(10, 8, 6, 0.6);
+  --sig-green: #4caf50;
+  --sig-orange: #ec9a4e;
+  --sig-red: #f08070;
+  --sig-blue: #8db3e2;
+  --sig-violet: #b79ae6;
+  --tier-yellow: #d9b84a;
+  --tier-orange: #ee8f4c;
+  --tier-yellow-ink: #d9b84a;
+  --edge: #8a7f70;
+  --edge-soft: #5e5549;
+  --drop: #0c0a08;
+  --brand-tile: linear-gradient(160deg, #3e3125, #1a1410);
+  --brand-ink: #efe6d6;
+  --brand-latch: #e2b553;
   color-scheme: dark;
 }
 
@@ -128,11 +188,11 @@ body,
 
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   line-height: 1.45;
   color: var(--text);
-  background: var(--bg-sunken);
+  background: var(--bg-canvas);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -285,14 +345,21 @@ button {
   background: var(--bg-hover);
 }
 
+/* Tier 1 (ADR 0038): the active page is a pressed-in sage key. */
 .nav-active {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  background: var(--primary);
+  color: var(--primary-ink);
   font-weight: 600;
+  box-shadow: inset 0 0 0 1.3px var(--edge), 1.5px 2.5px 0 var(--drop);
 }
 
 .nav-active:hover {
-  background: var(--accent-soft);
+  background: var(--primary);
+}
+
+.nav-active:active {
+  transform: translate(1px, 1.5px);
+  box-shadow: inset 0 0 0 1.3px var(--edge);
 }
 
 .nav-count {
@@ -310,13 +377,55 @@ button {
   color: var(--accent-ink);
 }
 
+.nav-active .nav-count {
+  color: var(--primary-ink);
+}
+
 .sidebar-foot {
   display: flex;
   align-items: center;
   gap: 6px;
   margin-top: auto;
-  padding: 8px 10px 2px;
+  padding: 8px 2px 2px 10px;
   font-size: 11px;
+}
+
+.sidebar-foot .sidebar-foot-text {
+  flex: 1;
+  font-family: var(--font-mono);
+  letter-spacing: 0.04em;
+}
+
+/* Sidebar footer light/dark switch: Tier 2, quiet until touched. */
+.theme-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1.25px solid var(--edge-soft);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--muted);
+  box-shadow: 0 1.5px 0 var(--edge-soft);
+  cursor: pointer;
+  transition: transform 100ms var(--ease-out), box-shadow 100ms var(--ease-out), color 150ms ease;
+}
+
+.theme-toggle svg {
+  width: 15px;
+  height: 15px;
+}
+
+.theme-toggle:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.theme-toggle:active {
+  transform: translateY(1.5px);
+  box-shadow: none;
 }
 
 /* Sidebar quota rings sit above the live status footer. When present, they
@@ -481,11 +590,11 @@ button {
   overflow-block: auto;
   overscroll-behavior-block: contain;
   padding: 10px 12px;
-  border: 1px solid var(--border);
+  border: 1.4px solid var(--edge);
   border-radius: 9px;
-  background: var(--bg);
+  background: var(--bg-sheet);
   color: var(--text);
-  box-shadow: 0 8px 24px rgba(16, 20, 26, 0.16);
+  box-shadow: 3px 4px 0 var(--drop);
   transform: translateY(-50%) scale(1);
   transform-origin: left center;
   opacity: 1;
@@ -696,6 +805,7 @@ button {
 }
 
 .sidebar-collapsed .sidebar-foot {
+  flex-direction: column;
   justify-content: center;
   padding-inline: 0;
 }
@@ -790,7 +900,7 @@ html.is-resizing * {
 /* ---------- generic bits ---------- */
 
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px;
 }
 
@@ -872,12 +982,16 @@ html.is-resizing * {
   }
 }
 
+/* Buttons come in three tactile tiers (ADR 0038):
+   Tier 1 — .btn-primary, .btn-danger-solid: ink border, hard drop, press.
+   Tier 2 — plain .btn (secondary, toolbar): soft ink border and a 1.5px lip.
+   Tier 3 — dense row buttons (.btn-flat and row contexts): flat until hover. */
 .btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 5px 11px;
-  border: 1px solid var(--border);
+  border: 1.25px solid var(--edge-soft);
   border-radius: 7px;
   background: var(--bg);
   color: var(--text);
@@ -885,6 +999,13 @@ html.is-resizing * {
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
+  box-shadow: 0 1.5px 0 var(--edge-soft);
+  transition: transform 100ms var(--ease-out), box-shadow 100ms var(--ease-out), background-color 150ms ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1.5px);
+  box-shadow: none;
 }
 
 .btn:hover:not(:disabled) {
@@ -896,15 +1017,31 @@ html.is-resizing * {
   cursor: default;
 }
 
+.btn-primary,
+.btn-danger-solid {
+  border: 1.4px solid var(--edge);
+  box-shadow: 1.5px 2.5px 0 var(--drop);
+  font-weight: 600;
+}
+
+.btn-primary:active:not(:disabled),
+.btn-danger-solid:active:not(:disabled) {
+  transform: translate(1px, 1.5px);
+  box-shadow: none;
+}
+
+.btn-primary:disabled,
+.btn-danger-solid:disabled {
+  box-shadow: none;
+}
+
 .btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast);
+  background: var(--primary);
+  color: var(--primary-ink);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent);
-  filter: brightness(1.08);
+  background: var(--primary-hover);
 }
 
 .btn-danger {
@@ -919,8 +1056,7 @@ html.is-resizing * {
 
 .btn-danger-solid {
   background: var(--danger-ink);
-  border-color: var(--danger-ink);
-  color: var(--accent-contrast);
+  color: var(--on-danger);
 }
 
 .btn-danger-solid:hover:not(:disabled) {
@@ -1494,7 +1630,7 @@ select:focus {
   margin-top: 2px;
   font-size: 11.5px;
   color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1622,7 +1758,7 @@ select:focus {
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg);
-  box-shadow: 0 8px 24px rgba(16, 20, 26, 0.14);
+  box-shadow: var(--overlay-shadow);
   line-height: 1.35;
   white-space: normal;
 }
@@ -1726,7 +1862,7 @@ select:focus {
 }
 
 .body-raw {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   background: var(--code-bg);
   border-radius: 8px;
@@ -1778,7 +1914,6 @@ select:focus {
   transition: background 140ms ease, border-color 140ms ease, transform 160ms var(--ease-out);
 }
 
-.snooze-trigger:active:not(:disabled),
 .snooze-option:active:not(:disabled) {
   transform: scale(0.97);
 }
@@ -1799,11 +1934,11 @@ select:focus {
 
 .snooze-popover {
   padding: 6px;
-  border: 1px solid var(--border);
+  border: 1.4px solid var(--edge);
   border-radius: 9px;
-  background: var(--bg);
+  background: var(--bg-sheet);
   color: var(--text);
-  box-shadow: 0 8px 24px rgba(16, 20, 26, 0.14), 0 1px 3px rgba(16, 20, 26, 0.08);
+  box-shadow: 3px 4px 0 var(--drop);
 }
 
 .snooze-sep {
@@ -1834,11 +1969,11 @@ select:focus {
 .actions-menu {
   min-width: 168px;
   padding: 6px;
-  border: 1px solid var(--border);
+  border: 1.4px solid var(--edge);
   border-radius: 9px;
-  background: var(--bg);
+  background: var(--bg-sheet);
   color: var(--text);
-  box-shadow: 0 8px 24px rgba(16, 20, 26, 0.14), 0 1px 3px rgba(16, 20, 26, 0.08);
+  box-shadow: 3px 4px 0 var(--drop);
 }
 
 .actions-menu:popover-open,
@@ -1990,7 +2125,7 @@ select:focus {
 }
 
 .task-group-title {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -2044,7 +2179,7 @@ select:focus {
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--bg-sunken);
-  box-shadow: 0 -6px 24px rgba(16, 20, 26, 0.1);
+  box-shadow: 0 -6px 24px rgba(52, 40, 26, 0.1);
 }
 
 .merge-bar-count {
@@ -2089,11 +2224,6 @@ select:focus {
 .merge-source-label {
   min-inline-size: 0;
   overflow-wrap: anywhere;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .merge-bar .btn { transition: transform 100ms ease-out; }
-  .merge-bar .btn:active:not(:disabled) { transform: scale(0.97); }
 }
 
 .task-main {
@@ -2558,21 +2688,21 @@ select:focus {
   align-items: center;
   gap: 5px;
   padding: 6px 13px;
-  border: 1px solid var(--accent);
+  border: 1.4px solid var(--edge);
   border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-contrast);
+  background: var(--primary);
+  color: var(--primary-ink);
   font: inherit;
   font-size: 13px;
   font-weight: 600;
   line-height: 1.2;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgba(16, 20, 26, 0.22);
+  box-shadow: 1.5px 2.5px 0 var(--drop);
 }
 
 .selection-task:hover {
-  filter: brightness(1.08);
+  background: var(--primary-hover);
 }
 
 .selection-task:focus-visible {
@@ -2587,7 +2717,7 @@ select:focus {
 }
 
 .selection-task-group:hover {
-  filter: none;
+  background: var(--primary);
 }
 
 .selection-task-action {
@@ -2605,18 +2735,18 @@ select:focus {
 }
 
 .selection-task-action:hover {
-  background: color-mix(in srgb, var(--accent-contrast) 16%, transparent);
+  background: color-mix(in srgb, var(--primary-ink) 10%, transparent);
 }
 
 .selection-task-action:focus-visible {
-  outline: 2px solid var(--accent-contrast);
+  outline: 2px solid var(--primary-ink);
   outline-offset: -2px;
 }
 
 .selection-task-divider {
   width: 1px;
   height: 16px;
-  background: color-mix(in srgb, var(--accent-contrast) 30%, transparent);
+  background: color-mix(in srgb, var(--primary-ink) 30%, transparent);
 }
 
 /* multi-repo plan revisions, diff view, and inline review panel */
@@ -2762,7 +2892,7 @@ select:focus {
 .plan-diff-stats {
   display: inline-flex;
   gap: 8px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-weight: 600;
 }
 
@@ -2781,7 +2911,7 @@ select:focus {
 
 .plan-diff-body {
   overflow-x: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.5;
 }
@@ -2986,9 +3116,10 @@ select:focus {
   max-width: min(420px, calc(100vw - 32px));
   padding: 8px 12px;
   border-radius: 8px;
-  background: #fff1d2;
-  color: #684300;
-  box-shadow: 0 2px 12px #0003;
+  border: 1.4px solid var(--edge);
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  box-shadow: 3px 4px 0 var(--drop);
   font-size: 0.9em;
   font-weight: 600;
 }
@@ -3085,7 +3216,7 @@ select:focus {
 }
 
 .pull-group-name {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 
 .pull-group-count {
@@ -3355,33 +3486,33 @@ select:focus {
 /* Over time model series need more colors than the three agent series. Keep
    them local to the chart and follow the same light/dark theme switches. */
 :root {
-  --chart-m1: #3b53c4;
-  --chart-m2: #26734d;
-  --chart-m3: #8c6ac8;
-  --chart-m4: #8a6116;
-  --chart-m5: #b23535;
-  --chart-m6: #0f7b86;
-  --chart-other: #9aa1aa;
+  --chart-m1: #2f5f9e;
+  --chart-m2: #2a7a3d;
+  --chart-m3: #7a55b8;
+  --chart-m4: #9a6a12;
+  --chart-m5: #b3302b;
+  --chart-m6: #1f7a78;
+  --chart-other: #a89c8b;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --chart-m1: #58a6ff;
-    --chart-m2: #2ea65c;
-    --chart-m3: #b083ea;
-    --chart-m4: #d4972a;
-    --chart-m5: #e65b77;
-    --chart-m6: #39b3bd;
-    --chart-other: #6e7681;
+    --chart-m1: #8db3e2;
+    --chart-m2: #4caf50;
+    --chart-m3: #b79ae6;
+    --chart-m4: #dcaa4f;
+    --chart-m5: #f08070;
+    --chart-m6: #5cc2bc;
+    --chart-other: #6e665b;
   }
 }
 :root[data-theme="dark"] {
-  --chart-m1: #58a6ff;
-  --chart-m2: #2ea65c;
-  --chart-m3: #b083ea;
-  --chart-m4: #d4972a;
-  --chart-m5: #e65b77;
-  --chart-m6: #39b3bd;
-  --chart-other: #6e7681;
+  --chart-m1: #8db3e2;
+  --chart-m2: #4caf50;
+  --chart-m3: #b79ae6;
+  --chart-m4: #dcaa4f;
+  --chart-m5: #f08070;
+  --chart-m6: #5cc2bc;
+  --chart-other: #6e665b;
 }
 .usage-h {
   font-size: 13px;
@@ -3857,7 +3988,7 @@ select:focus {
 }
 
 .usage-seg-opencode {
-  background: #8c6ac8;
+  background: var(--sig-violet);
 }
 .usage-seg-antigravity {
   background: var(--warn-ink);
@@ -3990,15 +4121,15 @@ select:focus {
   width: min(680px, calc(100vw - 32px));
   max-height: min(78vh, 860px);
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1.4px solid var(--edge);
   border-radius: 14px;
-  background: var(--bg);
+  background: var(--bg-sheet);
   color: var(--text);
-  box-shadow: 0 18px 48px rgba(16, 20, 26, 0.22);
+  box-shadow: 3px 4px 0 var(--drop);
   overscroll-behavior: contain;
 }
 .history-dialog::backdrop {
-  background: rgba(16, 20, 26, 0.42);
+  background: var(--backdrop);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -4007,15 +4138,15 @@ select:focus {
   width: min(820px, calc(100vw - 32px));
   max-height: min(82vh, 900px);
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1.4px solid var(--edge);
   border-radius: 14px;
-  background: var(--bg);
+  background: var(--bg-sheet);
   color: var(--text);
-  box-shadow: 0 18px 48px rgba(16, 20, 26, 0.22);
+  box-shadow: 3px 4px 0 var(--drop);
   overscroll-behavior: contain;
 }
 .markdown-file-dialog::backdrop {
-  background: rgba(16, 20, 26, 0.42);
+  background: var(--backdrop);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -4031,15 +4162,15 @@ select:focus {
   width: min(680px, calc(100vw - 32px));
   max-height: min(78vh, 860px);
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1.4px solid var(--edge);
   border-radius: 14px;
-  background: var(--bg);
+  background: var(--bg-sheet);
   color: var(--text);
-  box-shadow: 0 18px 48px rgba(16, 20, 26, 0.22);
+  box-shadow: 3px 4px 0 var(--drop);
   overscroll-behavior: contain;
 }
 .grill-dialog::backdrop {
-  background: rgba(16, 20, 26, 0.42);
+  background: var(--backdrop);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -4216,7 +4347,7 @@ select:focus {
 .progression-badges li { align-items: center; text-align: center; gap: .3rem; padding: 1rem .5rem; }
 .badge-art { width: 72px; height: 79px; filter: grayscale(1); opacity: .45; }
 .earned .badge-art { filter: none; opacity: 1; }
-.progress-celebration { position: fixed; z-index: 100; right: 1.5rem; bottom: 1.5rem; display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; max-width: min(36rem, 90vw); padding: 1rem; border: 1px solid var(--accent); border-radius: 8px; background: var(--bg); box-shadow: 0 8px 24px #0003; }
+.progress-celebration { position: fixed; z-index: 100; right: 1.5rem; bottom: 1.5rem; display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; max-width: min(36rem, 90vw); padding: 1rem; border: 1.4px solid var(--edge); border-radius: 8px; background: var(--bg-sheet); box-shadow: 3px 4px 0 var(--drop); }
 @media (prefers-reduced-motion: no-preference) {
   .progress-celebration { animation: achievement-arrive .65s ease-out; }
   @keyframes achievement-arrive { 0% { opacity: 0; transform: translateY(20px) scale(.9); } 65% { opacity: 1; transform: translateY(-4px) scale(1.02); } 100% { transform: none; } }
@@ -4433,15 +4564,15 @@ select:focus {
   inline-size: min(620px, calc(100vw - 32px));
   max-block-size: min(86vh, 880px);
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1.4px solid var(--edge);
   border-radius: 14px;
-  background: var(--bg);
+  background: var(--bg-sheet);
   color: var(--text);
-  box-shadow: 0 18px 48px rgba(16, 20, 26, 0.22);
+  box-shadow: 3px 4px 0 var(--drop);
   overscroll-behavior: contain;
 }
 .artifact-dialog::backdrop {
-  background: rgba(16, 20, 26, 0.42);
+  background: var(--backdrop);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -4485,23 +4616,21 @@ select:focus {
 .artifact-axis input { grid-row: span 2; margin: 2px 0 0; }
 .artifact-axis small { line-height: 1.35; }
 .artifact-dialog-foot { padding: 0 18px 18px; justify-content: flex-end; }
-.artifact-dialog .btn { transition: transform 100ms ease-out; }
-.artifact-dialog .btn:active:not(:disabled) { transform: scale(0.97); }
 
 /* Destructive confirmation dialog: native modal, same scroll containment as above. */
 .confirm-dialog {
   inline-size: min(460px, calc(100vw - 32px));
   max-block-size: min(86vh, 640px);
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1.4px solid var(--edge);
   border-radius: 14px;
-  background: var(--bg);
+  background: var(--bg-sheet);
   color: var(--text);
-  box-shadow: 0 18px 48px rgba(16, 20, 26, 0.22);
+  box-shadow: 3px 4px 0 var(--drop);
   overscroll-behavior: contain;
 }
 .confirm-dialog::backdrop {
-  background: rgba(16, 20, 26, 0.42);
+  background: var(--backdrop);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -4514,10 +4643,6 @@ select:focus {
 .confirm-dialog-foot {
   padding: 0 18px 18px;
   justify-content: flex-end;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .confirm-dialog .btn { transition: transform 100ms ease-out; }
-  .confirm-dialog .btn:active:not(:disabled) { transform: scale(0.97); }
 }
 
 @media (max-width: 1000px) {
@@ -5059,5 +5184,81 @@ select:focus {
     transition-duration: 0.25s;
     transition-timing-function: var(--ease-out);
     transition-behavior: allow-discrete;
+  }
+}
+
+/* ---------- tactile tier 3 and mono accents (ADR 0038) ---------- */
+
+/* Tier 3: dense inline row buttons stay flat until hover. */
+.task-actions .btn:not(.btn-primary):not(.btn-danger-solid),
+.pull-review:not(.btn-primary),
+.plan-comment-remove,
+.actions-menu-trigger {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.task-actions .btn:not(.btn-primary):not(.btn-danger-solid):hover:not(:disabled),
+.pull-review:not(.btn-primary):hover:not(:disabled),
+.plan-comment-remove:hover:not(:disabled),
+.actions-menu-trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+/* JetBrains Mono marks machine facts: counts, metrics, timestamps, PR
+   numbers, keycaps and code. Prose and titles stay in the system sans. */
+kbd,
+.time,
+.pull-number,
+.nav-count,
+.chip-count,
+.focus-bar-count,
+.sidebar-quota-pct,
+.usage-window,
+.usage-big,
+.usage-table .num,
+.history-time,
+.kpi-value,
+.kpi-goal-target,
+.chip-facts,
+.model-facts-values {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Uppercase tracked eyebrows. */
+.history-day-label,
+.pinned-group-label {
+  font-family: var(--font-mono);
+  letter-spacing: 0.08em;
+}
+
+kbd {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1.2px solid var(--edge-soft);
+  border-radius: 5px;
+  background: var(--bg);
+  box-shadow: 0 1.5px 0 var(--edge-soft);
+  font-size: 0.85em;
+  line-height: 1.5;
+}
+
+/* Reduced motion: presses still lose their shadow, but nothing moves. */
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .theme-toggle,
+  .nav-active {
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  .btn:active:not(:disabled),
+  .btn-primary:active:not(:disabled),
+  .btn-danger-solid:active:not(:disabled),
+  .theme-toggle:active,
+  .nav-active:active {
+    transform: none;
   }
 }

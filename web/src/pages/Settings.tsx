@@ -12,12 +12,13 @@ import { Spinner } from "../ui";
 import { ModelSettings } from "./Tasks";
 import type { ModelOption } from "../task-page";
 import { sendDesktopNotification } from "../notifications";
+import { setThemePref, useTheme } from "../theme";
 
 export function SettingsPage() {
   const [config, setConfig] = useState<Config | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [theme, setTheme] = useState<string>(() => localStorage.getItem("corral-theme") ?? "light");
+  const { pref: theme } = useTheme();
   const [section, setSection] = useState<string>(() => {
     const q = window.location.hash.split("?")[1] ?? "";
     return new URLSearchParams(q).get("tab") ?? "general";
@@ -102,13 +103,6 @@ export function SettingsPage() {
     } catch {
       setPermission(Notification.permission);
     }
-  };
-
-  const applyTheme = (value: string) => {
-    setTheme(value);
-    // Persist "system" too: a missing preference means the light default.
-    localStorage.setItem("corral-theme", value);
-    document.documentElement.dataset.theme = value;
   };
 
   return (
@@ -228,14 +222,14 @@ export function SettingsPage() {
               <p className="muted">Light is the default. Dark follows your OS only when set to "system".</p>
               <div className="chip-row">
                 {[
-                  { key: "light", label: "Light" },
-                  { key: "dark", label: "Dark" },
-                  { key: "system", label: "System" },
+                  { key: "light" as const, label: "Light" },
+                  { key: "dark" as const, label: "Dark" },
+                  { key: "system" as const, label: "System" },
                 ].map((t) => (
                   <button
                     key={t.key}
                     className={`chip ${theme === t.key ? "chip-active" : ""}`}
-                    onClick={() => applyTheme(t.key)}
+                    onClick={() => setThemePref(t.key)}
                   >
                     {t.label}
                   </button>

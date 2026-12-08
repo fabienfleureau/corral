@@ -16,6 +16,7 @@ import { openInboxItems } from "./inbox-selection";
 import { rememberInboxItems, unseenInboxItems } from "./inbox-seen";
 import { NavIcon } from "./nav-icons";
 import { BrandMark } from "./BrandMark";
+import { ThemeToggle } from "./ThemeToggle";
 import { ResizeHandle } from "./ResizeHandle";
 import { usePaneFlag, usePaneWidth } from "./use-pane-size";
 import type { PaneLimits } from "./pane-size";
@@ -289,11 +290,13 @@ export function App() {
           <div className="sidebar-foot sidebar-foot-error inline-error" title={bootError}>
             <span className="status-dot" aria-hidden="true" />
             <span className="sidebar-foot-text">{bootError}</span>
+            <ThemeToggle />
           </div>
         ) : (
           <div className="sidebar-foot muted" title="Live: connected to the Corral server">
             <span className="status-dot" aria-hidden="true" />
             <span className="sidebar-foot-text">live</span>
+            <ThemeToggle />
           </div>
         )}
       </aside>

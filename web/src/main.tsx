@@ -4,9 +4,11 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ErrorBoundary } from "./ErrorBoundary";
 import "./styles.css";
+import { initTheme } from "./theme";
 
-// Theme: light by default; "dark" or "system" are explicit choices (Settings).
-document.documentElement.dataset.theme = localStorage.getItem("corral-theme") ?? "light";
+// Theme: light by default; "dark" or "system" are explicit choices (Settings,
+// sidebar toggle). index.html applied it before paint; this syncs theme-color.
+initTheme();
 
 // Offline mode: cache the shell and last-known API responses. Production only —
 // the worker would fight Vite's HMR in dev.

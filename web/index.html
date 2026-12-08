@@ -1,8 +1,24 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f4ebe0" />
+    <script>
+      // Apply the saved theme before first paint so dark never flashes light.
+      // Same key and colours as web/src/theme.ts.
+      (function () {
+        var pref = "light";
+        try {
+          var saved = localStorage.getItem("corral-theme");
+          if (saved === "dark" || saved === "system") pref = saved;
+        } catch (e) {}
+        var dark = pref === "dark" || (pref === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = pref;
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#211e1a" : "#f4ebe0";
+      })();
+    </script>
+    <link rel="preload" href="/fonts/jetbrains-mono-v24-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Corral</title>
   </head>
