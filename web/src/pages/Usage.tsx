@@ -275,6 +275,7 @@ function Timeline({ report, metric, group }: { report: UsageReport; metric: Metr
       </div>
       <details className="usage-chart-data">
         <summary>Chart data</summary>
+        <div className="disclosure-body">
         <div className="usage-chart-data-scroll">
           <table className="usage-table">
             <thead>
@@ -292,6 +293,7 @@ function Timeline({ report, metric, group }: { report: UsageReport; metric: Metr
               ))}
             </tbody>
           </table>
+        </div>
         </div>
       </details>
     </figure>

@@ -278,6 +278,7 @@ export function PullsPage({ eventVersion }: { eventVersion: number }) {
                     )}
                   </span>
                 </summary>
+                <div className="disclosure-body">
                 <div className="pull-list">
                   {g.items.map((p) => (
                   <div key={p.id} className={`pull-row pull-${p.color}`}>
@@ -310,6 +311,7 @@ export function PullsPage({ eventVersion }: { eventVersion: number }) {
                     </a>
                   </div>
                   ))}
+                </div>
                 </div>
               </details>
             ))}

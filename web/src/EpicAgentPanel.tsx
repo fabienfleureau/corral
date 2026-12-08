@@ -268,7 +268,7 @@ export function EpicAgentPanel({
           {report?.memory && (
             <details className="panel-form">
               <summary className="panel-title">Agent memory</summary>
-              <Markdown text={report.memory} className="kpi-copy" />
+              <div className="disclosure-body"><Markdown text={report.memory} className="kpi-copy" /></div>
             </details>
           )}
         </div>

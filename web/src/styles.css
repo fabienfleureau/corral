@@ -1613,9 +1613,6 @@ select:focus {
   color: var(--muted);
 }
 
-.check-inline input {
-  width: auto;
-}
 
 .comment-input {
   width: 100%;
@@ -1874,13 +1871,17 @@ select:focus {
 
 .detail-title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 12px;
 }
 
+/* In a narrow pane the actions wrap below the title instead of squeezing it
+   to one word per line; long emails and identifiers break anywhere. */
 .detail-title-row .detail-title {
-  flex: 1;
+  flex: 1 1 16rem;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* The force refresh icon sits with the header controls, not the action row. */
@@ -2001,7 +2002,9 @@ select:focus {
 
 .meta-task {
   display: inline-flex;
-  align-items: center;
+  /* A wrapped task title keeps "Task:" on its first line. */
+  align-items: baseline;
+  min-inline-size: 0;
   gap: 6px;
   color: var(--muted);
 }
@@ -2349,11 +2352,7 @@ select:focus {
 }
 
 .merge-pick {
-  flex: none;
-  inline-size: auto;
   margin: 2px 0 0;
-  accent-color: var(--accent);
-  cursor: pointer;
 }
 
 .merge-bar {
@@ -2527,10 +2526,6 @@ select:focus {
 
 .import-row:hover {
   background: var(--bg-hover);
-}
-
-.import-row input {
-  width: auto;
 }
 
 .import-title {
@@ -2749,6 +2744,7 @@ select:focus {
 }
 
 .md code {
+  overflow-wrap: anywhere;
   font-family: var(--mono, ui-monospace, monospace);
   font-size: 0.92em;
   padding: 1px 5px;
@@ -2861,7 +2857,12 @@ select:focus {
 }
 
 .option-btn {
+  max-inline-size: 100%;
   font-weight: 600;
+  /* Agent-written choices can be a sentence or an email: wrap, don't clip. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
 }
 
 .badge-ready {
@@ -4024,11 +4025,6 @@ select:focus {
   margin-bottom: 8px;
 }
 
-.question-choice input {
-  width: auto;
-  margin: 0;
-}
-
 /* ---- grill round: one question card at a time ---- */
 .grill-reply {
   display: flex;
@@ -4164,8 +4160,7 @@ select:focus {
 }
 
 .grill-choice input {
-  width: auto;
-  margin: 2px 0 0;
+  margin: 1px 0 0;
 }
 
 .grill-custom {
@@ -4758,7 +4753,7 @@ select:focus {
 .kpi-goal-direction { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 5px 0 0; padding: 0; border: 0; }
 .kpi-goal-direction legend { padding: 0; margin-bottom: 4px; }
 .kpi-definition .kpi-goal-direction label { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
-.kpi-definition .kpi-goal-direction input { inline-size: auto; margin: 0; }
+.kpi-definition .kpi-goal-direction input { margin: 0; }
 .kpi-goal-panel { display: grid; gap: 8px; }
 .kpi-goal-target .metric-chip-value { font-size: 15px; }
 .kpi-goal-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
@@ -4768,7 +4763,7 @@ select:focus {
 .kpi-goal-chart-target { stroke: var(--ok-ink); stroke-width: 1.5; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
 .kpi-goal-verdict { border-top: 1px solid var(--border); padding-top: 8px; }
 .kpi-goal-verdict h3 { margin: 0 0 4px; font-size: 13px; }
-.kpi-main details > .kpi-copy { margin-top: 8px; }
+.kpi-main details .kpi-copy { margin-top: 8px; }
 
 /* Artifact builder: native modal, so no focus trap or inert toggling here.
    The two scroll rules keep the KPI page behind from moving. */
@@ -4812,7 +4807,7 @@ select:focus {
 }
 .artifact-format:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .artifact-dialog input[type="radio"],
-.artifact-dialog input[type="checkbox"] { inline-size: auto; flex: none; margin: 2px 0 0; accent-color: var(--accent); }
+.artifact-dialog input[type="checkbox"] { margin: 2px 0 0; }
 .artifact-format strong, .artifact-format small { display: block; }
 .artifact-format small { margin-top: 2px; line-height: 1.35; }
 .artifact-axis {
@@ -5378,24 +5373,9 @@ select:focus {
   padding: 2px 10px 10px;
 }
 
-.session-todos-details::details-content {
-  interpolate-size: allow-keywords;
-  overflow: clip;
-  contain: layout;
-}
-.session-todos-details:not([open])::details-content {
-  block-size: 0;
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .session-todos-summary::before {
     transition: rotate 0.2s var(--ease-out);
-  }
-  .session-todos-details::details-content {
-    transition: block-size, content-visibility, display;
-    transition-duration: 0.25s;
-    transition-timing-function: var(--ease-out);
-    transition-behavior: allow-discrete;
   }
 }
 
@@ -5473,4 +5453,157 @@ kbd {
   .nav-active:active {
     transform: none;
   }
+}
+
+/* ---------- micro-interactions (UI refresh 3/3, ADR 0038) ---------- */
+
+/* Checkboxes and radios: a crisp ink box that fills sage when checked, the
+   glyph springs in. The ink border carries the 3:1 non-text contrast; the
+   pale sage fill does not need to. The input stays native, so keyboard,
+   forms and screen readers are untouched. */
+:root {
+  --icon-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round' d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E");
+  --icon-dash: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' d='M4 8h8'/%3E%3C/svg%3E");
+  /* Under-damped spring: one ~13% overshoot, settled by ~60%. */
+  --spring-pop: linear(0, 0.34 8%, 0.82 18%, 1.08 27%, 1.13 33%, 1.1 40%, 1.01 51%, 0.98 60%, 0.995 75%, 1);
+}
+
+input:is([type="checkbox"], [type="radio"]) {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  box-sizing: border-box;
+  inline-size: 15px;
+  block-size: 15px;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid var(--edge);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--primary-ink);
+  vertical-align: -3px;
+  cursor: pointer;
+}
+
+input[type="radio"] {
+  border-radius: 50%;
+}
+
+input:is([type="checkbox"], [type="radio"])::before {
+  content: "";
+  inline-size: 10px;
+  block-size: 10px;
+  background: currentColor;
+  mask: var(--icon-check) no-repeat center / contain;
+  opacity: 0;
+  scale: 0.4;
+}
+
+input[type="radio"]::before {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  mask: none;
+}
+
+input[type="checkbox"]:indeterminate::before {
+  mask-image: var(--icon-dash);
+}
+
+input:is([type="checkbox"], [type="radio"]):is(:checked, :indeterminate) {
+  background: var(--primary);
+}
+
+input:is([type="checkbox"], [type="radio"]):is(:checked, :indeterminate)::before {
+  opacity: 1;
+  scale: 1;
+}
+
+input:is([type="checkbox"], [type="radio"]):hover:not(:disabled):not(:checked) {
+  background: var(--bg-hover);
+}
+
+/* The shared input:focus ring is for text fields; boxes take an outline. */
+input:is([type="checkbox"], [type="radio"]):focus {
+  border-color: var(--edge);
+  box-shadow: none;
+}
+
+input:is([type="checkbox"], [type="radio"]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Disabled keeps its fill, so a required (locked) choice still reads checked. */
+input:is([type="checkbox"], [type="radio"]):disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+@media (forced-colors: active) {
+  input:is([type="checkbox"], [type="radio"])::before {
+    background: CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  input:is([type="checkbox"], [type="radio"]) {
+    transition: background-color 120ms ease, scale 120ms var(--ease-out);
+  }
+
+  input:is([type="checkbox"], [type="radio"]):active:not(:disabled) {
+    scale: 0.88;
+  }
+
+  /* Unchecking is quick and plain; checking springs. */
+  input:is([type="checkbox"], [type="radio"])::before {
+    transition: opacity 100ms ease, scale 120ms var(--ease-out);
+  }
+
+  input:is([type="checkbox"], [type="radio"]):is(:checked, :indeterminate)::before {
+    transition: opacity 80ms ease, scale 380ms var(--spring-pop);
+  }
+}
+
+/* Disclosures: every <details> holds its content in one .disclosure-body,
+   and ::details-content animates its single grid row between 0fr and 1fr.
+   Padding belongs inside the body, never on it, so 0fr really is zero.
+   Where ::details-content is unsupported the details simply open at once. */
+details::details-content {
+  display: grid;
+  grid-template-rows: 0fr;
+}
+
+details[open]::details-content {
+  grid-template-rows: 1fr;
+}
+
+.disclosure-body {
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+/* Clip only while closing or opening, so focus rings and offset shadows
+   inside an open body are not cut off. */
+details:not([open]) > .disclosure-body {
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details::details-content {
+    transition: grid-template-rows 180ms var(--ease-out), content-visibility 180ms allow-discrete;
+  }
+
+  details[open]::details-content {
+    transition-duration: 240ms;
+  }
+
+  details[open] > .disclosure-body {
+    animation: disclosure-clip 240ms;
+  }
+}
+
+@keyframes disclosure-clip {
+  from, to { overflow: hidden; }
 }

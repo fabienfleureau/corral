@@ -211,6 +211,7 @@ export function SessionsPage({ eventVersion }: { eventVersion: number }) {
                 onToggle={(e) => setDetailsOpen(e.currentTarget.open)}
               >
                 <summary>Diagnosed sessions ({lastRun.items.length})</summary>
+                <div className="disclosure-body">
                 <ul className="session-cleanup-items">
                   {lastRun.items.map((item) => (
                     <li key={`${item.address}-${item.reason}`} className="session-cleanup-item">
@@ -239,6 +240,7 @@ export function SessionsPage({ eventVersion }: { eventVersion: number }) {
                     </li>
                   ))}
                 </ul>
+                </div>
               </details>
             ) : null}
           </article>
