@@ -6,7 +6,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import type { Item, PlanRevision, PlanRevisionsResponse, Task } from "./types";
 import { Markdown } from "./markdown";
-import { Spinner } from "./ui";
+import { Callout, Spinner } from "./ui";
 import { errText, formatTs } from "./util";
 import { diffMarkdown, type DiffLine } from "./plan-diff";
 import {
@@ -332,7 +332,7 @@ export function PlanView({
   if (loadError && !viewingRevision) {
     return (
       <div className="plan-view">
-        <div className="inline-error" role="alert">{loadError}</div>
+        <Callout tone="danger" role="alert">{loadError}</Callout>
         <Markdown text={item.body} className="body-text" />
       </div>
     );
@@ -411,11 +411,11 @@ export function PlanView({
       </div>
 
       {!isCurrent && currentRevision ? (
-        <div className="plan-banner plan-older-banner" role="status">
-          <span>
-            Viewing <strong>v{viewingRevision.version}</strong> — <strong>v{currentRevision.version}</strong> is current.
-          </span>
-          <div className="plan-banner-actions">
+        <Callout
+          tone="tip"
+          role="status"
+          className="plan-older-banner"
+          actions={<>
             <button
               type="button"
               className="btn"
@@ -435,24 +435,34 @@ export function PlanView({
             >
               Jump to v{currentRevision.version}
             </button>
-          </div>
-        </div>
+          </>}
+        >
+          <p>
+            Viewing <strong>v{viewingRevision.version}</strong> — <strong>v{currentRevision.version}</strong> is current.
+          </p>
+        </Callout>
       ) : null}
 
       {conflict ? (
-        <div className="plan-banner plan-stale-notice" role="alert">
-          <span>
+        <Callout
+          tone="warn"
+          role="alert"
+          className="plan-stale-notice"
+          actions={
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void openCompare(conflict.fromRevisionId, conflict.toRevisionId)}
+            >
+              Compare v{conflict.fromVersion} → v{conflict.toVersion ?? "latest"}
+            </button>
+          }
+        >
+          <p>
             Plan updated to <strong>v{conflict.toVersion ?? "?"}</strong> while you were reviewing{" "}
             <strong>v{conflict.fromVersion}</strong>. Your draft on v{conflict.fromVersion} is preserved.
-          </span>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => void openCompare(conflict.fromRevisionId, conflict.toRevisionId)}
-          >
-            Compare v{conflict.fromVersion} → v{conflict.toVersion ?? "latest"}
-          </button>
-        </div>
+          </p>
+        </Callout>
       ) : null}
 
       {diffMode && diffResult && baseRevision ? (

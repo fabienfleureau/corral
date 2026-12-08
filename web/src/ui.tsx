@@ -183,3 +183,87 @@ export function Chevron({ open }: { open: boolean }) {
     </svg>
   );
 }
+
+export type CalloutTone = "warn" | "danger" | "tip" | "insight";
+
+const calloutIcons: Record<CalloutTone, ReactNode> = {
+  warn: (
+    <>
+      <path d="M12 3.5 2.8 19.5h18.4L12 3.5Z" />
+      <path d="M12 10v4" />
+      <path d="M12 17h.01" />
+    </>
+  ),
+  danger: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7.5v5" />
+      <path d="M12 16.5h.01" />
+    </>
+  ),
+  tip: (
+    <>
+      <path d="M9 18h6" />
+      <path d="M10 21h4" />
+      <path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3Z" />
+    </>
+  ),
+  insight: (
+    <>
+      <path d="M5 12h14" />
+      <path d="m13 6 6 6-6 6" />
+    </>
+  ),
+};
+
+/** Tinted card with a bordered square icon tile. The icon is decorative: the
+ *  message stays in the DOM, and callers keep any live-region role. */
+export function Callout({
+  tone,
+  role,
+  className,
+  children,
+  actions,
+}: {
+  tone: CalloutTone;
+  role?: "alert" | "status";
+  className?: string;
+  children: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className={`callout callout-${tone}${className ? ` ${className}` : ""}`} role={role}>
+      <span className="callout-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          {calloutIcons[tone]}
+        </svg>
+      </span>
+      <div className="callout-body">{children}</div>
+      {actions ? <div className="callout-actions">{actions}</div> : null}
+    </div>
+  );
+}
+
+export type MetricTone = "neutral" | "ok" | "warn" | "danger" | "accent";
+
+/** Status or metric chip: colored left edge, mono eyebrow, tabular value. */
+export function MetricChip({
+  label,
+  value,
+  tone = "neutral",
+  title,
+  className,
+}: {
+  label: ReactNode;
+  value: ReactNode;
+  tone?: MetricTone;
+  title?: string;
+  className?: string;
+}) {
+  return (
+    <span className={`metric-chip metric-${tone}${className ? ` ${className}` : ""}`} title={title}>
+      <span className="metric-chip-label">{label}</span>
+      <span className="metric-chip-value">{value}</span>
+    </span>
+  );
+}

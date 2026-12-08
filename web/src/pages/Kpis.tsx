@@ -12,6 +12,7 @@ import { ResizeHandle } from "../ResizeHandle";
 import { usePaneWidth } from "../use-pane-size";
 import type { PaneLimits } from "../pane-size";
 import type { Favorite, Repo } from "../types";
+import { Callout, MetricChip, type MetricTone } from "../ui";
 import { errText } from "../util";
 
 const SETTINGS_LIMITS: PaneLimits = { min: 320, max: 560 };
@@ -89,7 +90,7 @@ export function KpisPage() {
           {views.find((row) => row.id === id)?.settings.name || `KPI ${index + 1}`}
         </a>)}
       </nav>
-      {loadError && <div className="inline-error" role="alert">{loadError}</div>}
+      {loadError && <Callout tone="danger" role="alert" className="page-callout">{loadError}</Callout>}
       {view ? <KpiDetail key={view.id} view={view} repos={repos} favorites={favorites} loadingOptions={loadingOptions} optionsError={optionsError} onUpdate={sync} />
         : !loadError && <p role="status" className="muted">Loading KPI status…</p>}
     </div>
@@ -192,12 +193,12 @@ function KpiDetail({ view, repos, favorites, loadingOptions, optionsError, onUpd
       <section className="panel-form kpi-overview">
         <h2 className="panel-title">Current status</h2>
         {report?.measurement
-          ? <Measurement unit={view.settings.unit} measurement={report.measurement} />
+          ? <Measurement unit={view.settings.unit} measurement={report.measurement} eyebrow="Current value" />
           : <p className="kpi-unavailable">Measurement unavailable</p>}
         <Markdown text={report?.summary ?? "Run an analysis to see the latest evidence and any gaps in data coverage."} className="kpi-copy" />
         {!report?.measurement && lastMeasurement && <div className="kpi-previous">
           <h3 className="panel-title">Last measured value</h3>
-          <Measurement unit={view.settings.unit} measurement={lastMeasurement} />
+          <Measurement unit={view.settings.unit} measurement={lastMeasurement} eyebrow="Last value" />
         </div>}
         {view.reportMs !== null && <p className="muted kpi-meta">Report updated <time dateTime={new Date(view.reportMs).toISOString()}>{new Date(view.reportMs).toLocaleString()}</time></p>}
       </section>
@@ -355,11 +356,14 @@ function KpiDetail({ view, repos, favorites, loadingOptions, optionsError, onUpd
   </div>;
 }
 
-function Measurement({ unit, measurement }: { unit: string; measurement: KpiMeasurement }) {
+function Measurement({ unit, measurement, eyebrow }: { unit: string; measurement: KpiMeasurement; eyebrow: string }) {
   const value = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 12 }).format(measurement.value);
   return <>
-    <p className="kpi-value">{value}{unit && (unit === "%" ? "%" : <small> {unit}</small>)}</p>
-    <p className="muted kpi-meta"><time dateTime={measurement.from}>{measurement.from}</time> to <time dateTime={measurement.to}>{measurement.to}</time> UTC</p>
+    <div className="kpi-measure">
+      <span className="metric-chip-label">{eyebrow}</span>
+      <p className="kpi-value">{value}{unit && (unit === "%" ? "%" : <small> {unit}</small>)}</p>
+      <p className="muted kpi-meta"><time dateTime={measurement.from}>{measurement.from}</time> to <time dateTime={measurement.to}>{measurement.to}</time> UTC</p>
+    </div>
     <ul className="kpi-list muted" aria-label="Measurement sources">
       {measurement.sources.map((source, i) => <li key={i}><Markdown text={source} /></li>)}
     </ul>
@@ -376,6 +380,7 @@ function Findings({ title, entries, empty }: { title: string; entries?: string[]
 }
 
 const onTrackText = { yes: "On track", no: "Off track", unknown: "Trajectory unknown" } as const;
+const trajectoryTone: Record<keyof typeof onTrackText, MetricTone> = { yes: "ok", no: "danger", unknown: "neutral" };
 const reviewText = { realistic: "Realistic", ambitious: "Ambitious", unrealistic: "Unrealistic", unmeasurable: "Not measurable" } as const;
 
 function GoalPanel({ goal, unit, view, report }: { goal: KpiGoal; unit: string; view: KpiView; report: KpiReport | null }) {
@@ -383,9 +388,17 @@ function GoalPanel({ goal, unit, view, report }: { goal: KpiGoal; unit: string; 
   const share = progress?.progress ?? null;
   return <section className="panel-form kpi-goal-panel" aria-labelledby="kpi-goal-heading">
     <h2 id="kpi-goal-heading" className="panel-title">Goal</h2>
-    <p className="kpi-goal-target">
-      {goal.direction === "increase" ? "≥" : "≤"} {withUnit(goal.target, unit)} by <time dateTime={goal.deadline}>{goal.deadline}</time>
-    </p>
+    <div className="metric-row">
+      <MetricChip
+        className="kpi-goal-target"
+        label="Target"
+        tone="accent"
+        value={<>{goal.direction === "increase" ? "≥" : "≤"} {withUnit(goal.target, unit)} by <time dateTime={goal.deadline}>{goal.deadline}</time></>}
+      />
+      {report?.trajectory ? (
+        <MetricChip label="Trajectory" tone={trajectoryTone[report.trajectory.onTrack]} value={onTrackText[report.trajectory.onTrack]} />
+      ) : null}
+    </div>
     {goal.why && <p className="kpi-copy muted">{goal.why}</p>}
     {progress?.reached ? <p className="kpi-copy">Target reached.</p>
       : progress?.gap != null && <p className="kpi-copy">{withUnit(Math.abs(progress.gap), unit)} to go</p>}

@@ -8,12 +8,18 @@ import { api } from "../api";
 import type { Pull, PullColor } from "../types";
 import { errText, formatTs, prLabel, timeAgo } from "../util";
 import { reviewTaskHash } from "../selection-task";
-import { ExternalLinkIcon, Spinner } from "../ui";
+import { Callout, ExternalLinkIcon, MetricChip, Spinner, type MetricTone } from "../ui";
 
 const COLOR_LABEL: Record<PullColor, string> = {
   green: "green",
   orange: "pending",
   red: "failing",
+};
+
+const COLOR_TONE: Record<PullColor, MetricTone> = {
+  green: "ok",
+  orange: "warn",
+  red: "danger",
 };
 
 type ColorFilter = "all" | PullColor;
@@ -241,17 +247,24 @@ export function PullsPage({ eventVersion }: { eventVersion: number }) {
           />
         </div>
 
-        {error ? <div className="inline-error">{error}</div> : null}
+        {error ? <Callout tone="danger" role="alert" className="page-callout">{error}</Callout> : null}
+        {visible.length > 0 ? (
+          <div className="metric-row pull-summary" role="group" aria-label="Readiness of the PRs shown">
+            {(["red", "orange", "green"] as PullColor[]).map((c) => (
+              <MetricChip key={c} label={COLOR_LABEL[c]} tone={COLOR_TONE[c]} value={visible.filter((p) => p.color === c).length} />
+            ))}
+          </div>
+        ) : null}
         {loading && pulls.length === 0 ? (
           <div className="pane-note">
             <Spinner label="Loading…" />
           </div>
         ) : visible.length === 0 ? (
-          <div className="pane-note">
+          <Callout tone="tip" className="empty-state">
             {pulls.length === 0
               ? "Nothing here yet. Your review requests, your own PRs and your colleagues' open PRs appear here."
               : "No PRs match these filters."}
-          </div>
+          </Callout>
         ) : (
           <div className="pull-groups">
             {groups.map((g) => (
@@ -286,7 +299,7 @@ export function PullsPage({ eventVersion }: { eventVersion: number }) {
                       </div>
                       <div className="pull-sub">
                         <span className="mono muted">{p.repo}</span>
-                        <span className={`pull-status pull-${p.color}`}>{COLOR_LABEL[p.color]} — {p.reason}</span>
+                        <MetricChip className="pull-status" label={COLOR_LABEL[p.color]} tone={COLOR_TONE[p.color]} value={p.reason} />
                         <span className="time muted" title={formatTs(p.updated_ms)}>
                           updated {timeAgo(p.updated_ms)}
                         </span>

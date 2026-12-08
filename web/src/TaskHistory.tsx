@@ -13,7 +13,7 @@ import { CopyMarkdownButton, useMarkdownCopy } from "./RedactedMarkdown";
 import { detailRows, KIND_LABELS, taskHistoryMarkdown } from "./redacted-export";
 import type { Task, TaskEvent, TaskEventKind } from "./types";
 import { errText, formatTs } from "./util";
-import { Spinner } from "./ui";
+import { Callout, Spinner } from "./ui";
 import { ReminderDialog } from "./ReminderDialog";
 
 const ICONS: Record<TaskEventKind, ReactNode> = {
@@ -148,10 +148,10 @@ export function TaskHistoryDialog({ taskId, title, version = 0, onClose }: { tas
       </div>
 
       <div className="history-body">
-        {error ? <div className="inline-error">{error}</div> : null}
+        {error ? <Callout tone="danger" role="alert" className="history-callout">{error}</Callout> : null}
         {!error && events === null ? <div className="pane-note"><Spinner label="Loading history…" /></div> : null}
         {!error && events !== null && events.length === 0 ? (
-          <div className="pane-note">No history recorded for this task yet.</div>
+          <Callout tone="tip" className="empty-state">No history recorded for this task yet.</Callout>
         ) : null}
         {days.map((day) => (
           <section className="history-day" key={day.key}>
