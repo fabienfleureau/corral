@@ -113,7 +113,10 @@ settle=${CORRAL_FIXTURE_SETTLE:-$settle}
 # An optional prepare expression runs before that wait: it puts the page into
 # the state to capture when a plain navigation cannot (a text selection).
 prepare=${CORRAL_FIXTURE_PREPARE:-}
+# An optional theme (light, dark or system) is saved before first paint, so a
+# capture can show the dark palette instead of the light default.
+theme=${CORRAL_FIXTURE_THEME:-}
 node "$fixture_root/scripts/screenshot-page.ts" "$chrome" \
-  "http://127.0.0.1:$port/?token=screenshot-fixture#$route" "$output" "$settle" 10000 "$prepare"
+  "http://127.0.0.1:$port/?token=screenshot-fixture#$route" "$output" "$settle" 10000 "$prepare" "$theme"
 test -s "$output"
 echo "Saved $output"

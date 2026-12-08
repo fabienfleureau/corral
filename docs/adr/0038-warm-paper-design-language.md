@@ -1,6 +1,7 @@
 # Warm paper and charcoal design language with self-hosted JetBrains Mono
 
-Status: Proposed
+Status: Proposed (dark palette superseded by
+[ADR 0039](0039-cool-slate-dark-theme.md))
 
 ## Context
 
@@ -48,3 +49,9 @@ calmer, more physical look, inspired by designed-to-scale.vercel.app.
   adds a dependency for one file.
 - **Use system monospace only:** no download, but metrics and timestamps
   render differently on every OS and lose the shared voice of the design.
+
+## Supersession
+
+The dark palette described above was replaced by the cool slate palette of
+[ADR 0039](0039-cool-slate-dark-theme.md); the light palette, accent split,
+tactile tiers, type and theme boot stay as decided here.

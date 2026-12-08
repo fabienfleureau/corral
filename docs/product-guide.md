@@ -259,10 +259,10 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
 - **Layout** — the sidebar collapses to icons, and the sidebar and the inbox list
   resize by dragging the divider or with arrow keys (Shift for bigger steps,
   Enter to reset); widths and the collapsed state persist per browser.
-- **Theme** — warm paper (light, the default) or warm charcoal (dark). The
-  button in the sidebar footer flips between them in one click; Settings also
-  offers System, which follows the OS. The choice persists per browser and is
-  applied before first paint.
+- **Theme** — warm paper (light, the default) or slate (dark, close to
+  omnigent's dark palette). The button in the sidebar footer flips between them
+  in one click; Settings also offers System, which follows the OS. The choice
+  persists per browser and is applied before first paint.
 
 Pages are hash-routed: `#/inbox`, `#/tasks`, `#/pulls`, `#/sessions`, `#/usage`,
 `#/improve`, `#/settings`, `#/errors`.

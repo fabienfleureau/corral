@@ -93,7 +93,9 @@ harness list, point `CORRAL_FIXTURE_OMNIGENT_URL` at a local stub that answers
 Use the same stub for both checkouts.
 
 Replace `origin/main` with the PR base and `/tasks` with the same hash route for
-both captures. Set `CHROME` to the Chrome/Chromium executable if it is not at
+both captures. Set `CORRAL_FIXTURE_THEME=dark` (or `light`, `system`) to capture a
+palette other than the light default; it is saved before first paint. Set
+`CHROME` to the Chrome/Chromium executable if it is not at
 its default macOS location. The capture uses 1440×1000 pixels, a fresh profile,
 and a local random port. If Chrome fails in the sandbox, use the supported
 outside-sandbox permission. Inspect both PNGs with an image viewer before

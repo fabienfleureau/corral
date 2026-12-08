@@ -11,7 +11,7 @@ export type Theme = "light" | "dark";
 const KEY = "corral-theme";
 const EVENT = "corral-theme-change";
 /** Canvas colours, used for the browser chrome (`<meta name="theme-color">`). */
-const THEME_COLOR: Record<Theme, string> = { light: "#f4ebe0", dark: "#211e1a" };
+const THEME_COLOR: Record<Theme, string> = { light: "#f4ebe0", dark: "#0e1013" };
 
 const darkQuery = typeof window !== "undefined" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
