@@ -46,7 +46,8 @@ They are required when a change makes or revisits such a decision.
 | [0035](0035-quota-aware-pause-and-auto-resume.md) | Accepted | Temporary quota/rate limits park the task as paused_quota and auto-resume on headroom; auth/billing stays fatal |
 | [0036](0036-epic-agent-concurrency-and-usage.md) | Proposed | Epic agent concurrency cap on launches, and per-epic usage rollup with cycle spend estimated |
 | [0037](0037-self-waking-agent-waits.md) | Proposed | Self-waking agent waits pair `kind: "wait"` with omnigent's durable `sys_timer_set` and clear on resume |
-| [0038](0038-warm-paper-design-language.md) | Proposed | Warm paper and charcoal palette, tiered tactile controls, and self-hosted JetBrains Mono; no longer mirrors omnigent's dark palette |
+| [0038](0038-warm-paper-design-language.md) | Proposed (dark palette superseded by 0039) | Warm paper and charcoal palette, tiered tactile controls, and self-hosted JetBrains Mono; no longer mirrors omnigent's dark palette |
+| [0039](0039-cool-slate-dark-theme.md) | Proposed | Dark theme maps onto omnigent's dark tokens: near-black slate grounds, near-white primary, blue accent |
 
 Records 0001 and 0002 predate this index and retain their original concise text.
 Their status here reflects the repository's existing product rules.
