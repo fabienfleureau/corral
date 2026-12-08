@@ -357,6 +357,11 @@ button {
   background: var(--primary);
 }
 
+.nav-active:active {
+  transform: translate(1px, 1.5px);
+  box-shadow: inset 0 0 0 1.3px var(--edge);
+}
+
 .nav-count {
   min-width: 20px;
   padding: 0 4px;
@@ -1909,7 +1914,6 @@ select:focus {
   transition: background 140ms ease, border-color 140ms ease, transform 160ms var(--ease-out);
 }
 
-.snooze-trigger:active:not(:disabled),
 .snooze-option:active:not(:disabled) {
   transform: scale(0.97);
 }
@@ -5240,4 +5244,21 @@ kbd {
   box-shadow: 0 1.5px 0 var(--edge-soft);
   font-size: 0.85em;
   line-height: 1.5;
+}
+
+/* Reduced motion: presses still lose their shadow, but nothing moves. */
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .theme-toggle,
+  .nav-active {
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  .btn:active:not(:disabled),
+  .btn-primary:active:not(:disabled),
+  .btn-danger-solid:active:not(:disabled),
+  .theme-toggle:active,
+  .nav-active:active {
+    transform: none;
+  }
 }
