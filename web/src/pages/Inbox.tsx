@@ -178,7 +178,48 @@ function ForcePrRefresh({ task, onChecked }: { task: Task; onChecked: () => void
   );
 }
 
-/** Report-level actions: history, unread toggle, and the redacted copy share one overflow button. */
+function useRequestArtifact(task: Task | null): { item: ActionItem | null; note: string | null; error: string | null } {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNote(null);
+    setError(null);
+  }, [task?.id]);
+
+  if (!task || task.target !== "claude" || task.status !== "dispatched" || !task.terminal_address) {
+    return { item: null, note: null, error: null };
+  }
+
+  const run = async () => {
+    if (busy) return;
+    setBusy(true);
+    setNote(null);
+    setError(null);
+    try {
+      await api.requestArtifact(task.id);
+      setNote("Request sent. Claude will report the artifact link in the inbox.");
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return {
+    item: {
+      label: busy ? "Requesting artifact…" : "Ask Claude for an artifact",
+      disabled: busy,
+      onSelect: () => void run(),
+      title: "Ask Claude to publish an artifact link to the inbox",
+    },
+    note,
+    error,
+  };
+}
+
+/** Report-level actions: history, unread toggle, artifact request, and the redacted copy share one overflow button. */
 function ReportActionsMenu({ item, task, version = 0, disabled = false, isUnread = false, onMarkUnread, onFork, onTangent }: {
   item: Item;
   task: Task | null;
@@ -191,8 +232,8 @@ function ReportActionsMenu({ item, task, version = 0, disabled = false, isUnread
 }) {
   const title = task ? task.title || task.prompt.trim().split("\n")[0] || "Untitled task" : itemDisplayTitle(item.title);
   const { show, dialog } = useTaskHistory(task?.id ?? "", title, version);
-  const markdown = useMemo(() => inboxReportMarkdown(item, task), [item, task]);
-  const { copy, status } = useMarkdownCopy(markdown);
+  const { copy, status } = useMarkdownCopy(useMemo(() => inboxReportMarkdown(item, task), [item, task]));
+  const artifact = useRequestArtifact(task);
   const items: ActionItem[] = [];
   if (item.status === "open" && !isUnread && onMarkUnread) {
     items.push({ label: "Mark as unread", onSelect: () => onMarkUnread(item.id), title: "Mark this item as unread" });
@@ -200,36 +241,17 @@ function ReportActionsMenu({ item, task, version = 0, disabled = false, isUnread
   if (task) items.push({ label: "History", onSelect: show, title: "Every recorded event on this task" });
   if (task && onFork) items.push({ label: "Fork task…", onSelect: () => onFork(task), title: "Start a second attempt on its own branch and PR, in a sibling worktree" });
   if (task && onTangent) items.push({ label: "Ask a tangent…", onSelect: () => onTangent(task), title: "Ask a side question in a read-only task: the answer arrives here, the coding session is left alone" });
+  if (artifact.item) items.push(artifact.item);
   items.push({ label: "Copy Markdown", onSelect: copy, title: "Copy redacted Markdown for Slack, Jira or GitHub" });
   return (
     <>
       <ActionsMenu items={items} disabled={disabled} title="Report actions" />
       <ActionStatus>{status}</ActionStatus>
+      {artifact.note ? <span className="inline-ok" role="status">{artifact.note}</span> : null}
+      {artifact.error ? <span className="inline-error" role="alert">{artifact.error}</span> : null}
       {dialog}
     </>
   );
-}
-
-function RequestArtifact({ task }: { task: Task }) {
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  if (task.target !== "claude" || task.status !== "dispatched" || !task.terminal_address) return null;
-  const run = async () => {
-    setBusy(true);
-    setNote(null);
-    setError(null);
-    try {
-      await api.requestArtifact(task.id);
-      setNote("Request sent. Claude will report the artifact link in the inbox.");
-    } catch (err) { setError(errText(err)); }
-    finally { setBusy(false); }
-  };
-  return <>
-    <button className="btn" disabled={busy} onClick={() => void run()}>{busy ? "Requesting…" : "Ask Claude for an artifact"}</button>
-    {note ? <span className="inline-ok" role="status">{note}</span> : null}
-    {error ? <span className="inline-error" role="alert">{error}</span> : null}
-  </>;
 }
 
 export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: boolean; eventVersion: number; refresh: () => void; onSeen: (items: Item[]) => void }) {
@@ -613,6 +635,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
 
   const linkedTask = selected?.task_id ? tasksById[selected.task_id] ?? null : null;
   const selectedTask = selectedTaskId ? inProgressTasks.find((task) => task.id === selectedTaskId) ?? null : null;
+  const taskArtifact = useRequestArtifact(selectedTask);
   const selectedTaskLocation = taskLocation(selectedTask, repos);
   const linkedTaskLocation = taskLocation(linkedTask, repos);
   const grillSource = selected ? (selected.structured ? (selected.summary || selected.body) : selected.body) : "";
@@ -900,40 +923,50 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             <div className="detail-head">
               <div className="detail-title-row">
                 <h2 className="detail-title">{selectedTask.title || selectedTask.prompt.trim().split("\n")[0] || "Untitled task"}</h2>
-                <div className="detail-head-actions">
+                <div className="detail-title-utils">
                   <PinButton
                     pinned={isPinned({ kind: "task", id: selectedTask.id })}
                     label={selectedTask.title || selectedTask.prompt.trim().split("\n")[0] || "Untitled task"}
                     onToggle={() => togglePin({ kind: "task", id: selectedTask.id })}
                   />
                   {selectedTask.branch ? <ForcePrRefresh task={selectedTask} onChecked={refresh} /> : null}
-                  {selectedTask.terminal_address ? (
+                </div>
+              </div>
+              <div className="detail-meta">
+                <span className="chip chip-static status-dispatched">in progress</span>
+                <AgentRunBadge status={agentRunStatus(selectedTask, sessions, terminals)} />
+                {selectedTaskLocation ? (
+                  <span className="task-context" title={selectedTaskLocation.path}>
+                    <span className={`chip chip-static${selectedTaskLocation.isRepo ? "" : " mono"}`}>
+                      {selectedTaskLocation.isRepo ? selectedTaskLocation.label : selectedTaskLocation.path}
+                    </span>
+                    {selectedTaskLocation.isRepo ? <span className="mono muted task-context-path">{selectedTaskLocation.path}</span> : null}
+                  </span>
+                ) : null}
+                <JiraPill jiraKey={selectedTask.jira_key} jiraUrl={selectedTask.jira_url} />
+              </div>
+              <div className="detail-toolbar">
+                {selectedTask.terminal_address ? (
+                  <div className="detail-toolbar-primary">
                     <button className="btn btn-primary" disabled={openBusy} onClick={() => void openTaskSession(selectedTask.terminal_address!)}>
                       {openBusy ? "Opening…" : "View task"}
                     </button>
-                  ) : null}
-                </div>
-              </div>
-              <div className="detail-meta-bar">
-                <div className="detail-meta">
-                  <span className="chip chip-static status-dispatched">in progress</span>
-                  <AgentRunBadge status={agentRunStatus(selectedTask, sessions, terminals)} />
-                  {selectedTaskLocation ? (
-                    <span className="task-context" title={selectedTaskLocation.path}>
-                      <span className={`chip chip-static${selectedTaskLocation.isRepo ? "" : " mono"}`}>
-                        {selectedTaskLocation.isRepo ? selectedTaskLocation.label : selectedTaskLocation.path}
-                      </span>
-                      {selectedTaskLocation.isRepo ? <span className="mono muted task-context-path">{selectedTaskLocation.path}</span> : null}
-                    </span>
-                  ) : null}
-                  <JiraPill jiraKey={selectedTask.jira_key} jiraUrl={selectedTask.jira_url} />
-                </div>
-                <div className="detail-triage-actions">
-                  <RequestArtifact key={selectedTask.id} task={selectedTask} />
+                  </div>
+                ) : null}
+                <div className="detail-toolbar-triage">
                   <button className="btn" disabled={actionsLocked} onClick={() => void archiveTask(selectedTask)} title="Archive this task and its session in Omnigent when it has one">
                     Archive task
                   </button>
-                  <TaskActionsMenu task={selectedTask} version={eventVersion} disabled={actionsLocked} onFork={openFork} onTangent={openTangent} />
+                  <TaskActionsMenu
+                    task={selectedTask}
+                    version={eventVersion}
+                    disabled={actionsLocked}
+                    onFork={openFork}
+                    onTangent={openTangent}
+                    extraItems={taskArtifact.item ? [taskArtifact.item] : undefined}
+                  />
+                  {taskArtifact.note ? <span className="inline-ok" role="status">{taskArtifact.note}</span> : null}
+                  {taskArtifact.error ? <span className="inline-error" role="alert">{taskArtifact.error}</span> : null}
                 </div>
               </div>
             </div>
@@ -961,144 +994,153 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             <div className="detail-head">
               <div className="detail-title-row">
                 <h2 className="detail-title">{itemDisplayTitle(selected.title)}</h2>
-                <div className="detail-head-actions">
+                <div className="detail-title-utils">
                   <PinButton
                     pinned={isPinned({ kind: "item", id: selected.id })}
                     label={itemDisplayTitle(selected.title)}
                     onToggle={() => togglePin({ kind: "item", id: selected.id })}
                   />
                   {selected.kind === "pr" && linkedTask?.branch ? <ForcePrRefresh task={linkedTask} onChecked={refresh} /> : null}
-                  {prUrl ? (
-                    <a href={prUrl} target="_blank" rel="noreferrer" className="btn btn-primary pr-open" title={prUrl}>
-                      Open {prLabel(prUrl)}
-                      <ExternalLinkIcon />
-                    </a>
-                  ) : null}
-                  {selected.source_ref && selected.kind !== "escalation" ? (
-                    <button className="btn btn-primary" onClick={() => void openConversation()} disabled={openBusy}>
-                      {openBusy ? <Spinner /> : null}
-                      {openBusy ? "Opening…" : "Open conversation"}
-                    </button>
-                  ) : null}
-                  {selected.kind === "plan" && selected.status === "open" && linkedTask?.kind === "spec" ? (
-                    <button
-                      className="btn btn-primary"
-                      onClick={() => void (async () => {
-                        if (actionsLocked) return;
-                        setActionBusy(true);
-                        setApprovePlanBusy(true);
-                        setActionError(null);
-                        setPlanConflict(null);
-                        setPlanNotice(null);
-                        try {
-                          const res = await api.approvePlan(linkedTask.id, planViewing.revisionId ?? undefined);
-                          if (planViewing.revisionId) clearPlanDraft(window.localStorage, linkedTask.id, planViewing.revisionId);
-                          const total = res.children.length;
-                          const errors = res.dispatch_errors ?? [];
-                          const dispatched = total - errors.length;
-                          const noun = total === 1 ? "task" : "tasks";
-                          if (errors.length === 0) {
-                            setPlanNotice({ kind: "ok", text: `Plan approved: ${total} ${noun} created and dispatched.` });
-                          } else {
-                            setPlanNotice({
-                              kind: "warn",
-                              text: `Plan approved: ${total} ${noun} created (${dispatched} dispatched). Dispatch failed for ${errors.map((e) => `${e.title}: ${e.error}`).join("; ")}`,
-                            });
-                          }
-                          applyItem({ ...selected, status: "resolved", resolved_ms: Date.now() });
-                          lockActions();
-                        } catch (err: unknown) {
-                          if (err instanceof ApiError && err.status === 409 && err.data?.current_revision_id) {
-                            setPlanConflict({
-                              fromRevisionId: planViewing.revisionId ?? "",
-                              fromVersion: planViewing.version ?? 1,
-                              toRevisionId: typeof err.data.current_revision_id === "string" ? err.data.current_revision_id : null,
-                              toVersion: typeof err.data.current_version === "number" ? err.data.current_version : null,
-                            });
-                          } else {
-                            setActionError(errText(err));
-                          }
-                        } finally {
-                          setApprovePlanBusy(false);
-                          setActionBusy(false);
-                        }
-                      })()}
-                      disabled={actionsLocked}
-                      title="Create and dispatch one task per sub-project, each carrying the contract"
-                    >
-                      {approvePlanBusy ? <Spinner /> : null}
-                      {approvePlanBusy ? "Approving…" : "Approve plan"}
-                    </button>
-                  ) : null}
-                  {selected.kind === "launch" && selected.status === "open" && linkedTask ? (
-                    <button
-                      className="btn btn-primary"
-                      onClick={() => linkedTask.target && linkedTask.repo_path
-                        ? void runAction(async () => { await api.dispatchTask(linkedTask.id, {}); return api.resolveItem(selected.id); })
-                        : void (window.location.hash = "/tasks")}
-                      disabled={actionsLocked}
-                      title={linkedTask.target && linkedTask.repo_path ? "Start the agent on this task" : "Pick a repository and a harness on the task first"}
-                    >
-                      {actionBusy ? <Spinner /> : null}
-                      {linkedTask.target && linkedTask.repo_path ? "Launch" : "Open task"}
-                    </button>
-                  ) : null}
-                  {selected.kind === "amendment" && selected.status === "open" ? (
-                    <>
-                      <button className="btn btn-primary" disabled={actionsLocked} title="Write this amendment into the Jira ticket and onto the task"
-                        onClick={() => void runAction(() => api.applyAmendment(selected.id))}>
-                        {actionBusy ? <Spinner /> : null}Apply to Jira
-                      </button>
-                      <button className="btn" disabled={actionsLocked}
-                        onClick={() => void runAction(() => api.rejectAmendment(selected.id))}>Reject</button>
-                    </>
-                  ) : null}
                 </div>
               </div>
-              <div className="detail-meta-bar">
-                <div className="detail-meta">
-                  <span className="chip chip-static">{selected.kind}</span>
-                  {!selected.structured ? (
-                    <span className="chip chip-static">auto-captured</span>
-                  ) : null}
-                  {selected.kind === "pr" && selected.status === "open" ? (
-                    <>
-                      {selected.handling === 1 ? (
-                        <MetricChip label="PR readiness" tone="accent" value={`agent working — ${selected.summary || "PR loop"}`} />
-                      ) : selected.ready === 1 ? (
-                        <MetricChip
-                          label="PR readiness"
-                          tone={selected.summary === "ready to merge" ? "ok" : "accent"}
-                          value={selected.summary === "ready to merge" ? "ready to merge" : "ready for review"}
-                        />
-                      ) : (
-                        <MetricChip label="PR readiness" tone="warn" value={`needs work — ${selected.summary || "see body"}`} />
-                      )}
-                      <PrTriageBadge raw={selected.triage} detailed />
-                    </>
-                  ) : null}
-                  {(selectedInProgress || selected.status !== "open") ? (
-                    <span className={`chip chip-static status-${selectedInProgress ? "dispatched" : selected.status}`}>
-                      {selectedInProgress ? "in progress" : selected.status === "resolved" ? "acknowledged" : selected.status}
-                    </span>
-                  ) : null}
-                  {linkedTask ? (
-                    <span className="meta-task">
-                      Task: <strong>{linkedTask.title || linkedTask.prompt.trim().split("\n")[0].slice(0, 120) || "Untitled task"}</strong>
-                      {selectedInProgress && linkedTaskLocation ? (
-                        <span className={`chip chip-static${linkedTaskLocation.isRepo ? "" : " mono"}`} title={linkedTaskLocation.path}>
-                          {linkedTaskLocation.isRepo ? linkedTaskLocation.label : linkedTaskLocation.path}
-                        </span>
-                      ) : null}
-                      <JiraPill jiraKey={linkedTask.jira_key} jiraUrl={linkedTask.jira_url} />
-                    </span>
-                  ) : null}
-                  <span className="time muted" title={formatTs(selected.created_ms)}>
-                    {selected.status === "open" && !selectedInProgress ? `Waiting ${timeAgo(selected.created_ms)}` : timeAgo(selected.created_ms)}
+              <div className="detail-meta">
+                <span className="chip chip-static">{selected.kind}</span>
+                {!selected.structured ? (
+                  <span className="chip chip-static">auto-captured</span>
+                ) : null}
+                {selected.kind === "pr" && selected.status === "open" ? (
+                  <>
+                    {selected.handling === 1 ? (
+                      <MetricChip label="PR readiness" tone="accent" value={`agent working — ${selected.summary || "PR loop"}`} />
+                    ) : selected.ready === 1 ? (
+                      <MetricChip
+                        label="PR readiness"
+                        tone={selected.summary === "ready to merge" ? "ok" : "accent"}
+                        value={selected.summary === "ready to merge" ? "ready to merge" : "ready for review"}
+                      />
+                    ) : (
+                      <MetricChip label="PR readiness" tone="warn" value={`needs work — ${selected.summary || "see body"}`} />
+                    )}
+                    <PrTriageBadge raw={selected.triage} detailed />
+                  </>
+                ) : null}
+                {(selectedInProgress || selected.status !== "open") ? (
+                  <span className={`chip chip-static status-${selectedInProgress ? "dispatched" : selected.status}`}>
+                    {selectedInProgress ? "in progress" : selected.status === "resolved" ? "acknowledged" : selected.status}
                   </span>
-                </div>
-                <div className="detail-triage-actions">
-                  {linkedTask ? <RequestArtifact key={linkedTask.id} task={linkedTask} /> : null}
+                ) : null}
+                {linkedTask ? (
+                  <span className="meta-task">
+                    Task: <strong>{linkedTask.title || linkedTask.prompt.trim().split("\n")[0].slice(0, 120) || "Untitled task"}</strong>
+                    {selectedInProgress && linkedTaskLocation ? (
+                      <span className={`chip chip-static${linkedTaskLocation.isRepo ? "" : " mono"}`} title={linkedTaskLocation.path}>
+                        {linkedTaskLocation.isRepo ? linkedTaskLocation.label : linkedTaskLocation.path}
+                      </span>
+                    ) : null}
+                    <JiraPill jiraKey={linkedTask.jira_key} jiraUrl={linkedTask.jira_url} />
+                  </span>
+                ) : null}
+                <span className="time muted" title={formatTs(selected.created_ms)}>
+                  {selected.status === "open" && !selectedInProgress ? `Waiting ${timeAgo(selected.created_ms)}` : timeAgo(selected.created_ms)}
+                </span>
+              </div>
+              <div className="detail-toolbar">
+                {Boolean(
+                  prUrl
+                  || (selected.source_ref && selected.kind !== "escalation")
+                  || (selected.kind === "plan" && selected.status === "open" && linkedTask?.kind === "spec")
+                  || (selected.kind === "launch" && selected.status === "open" && linkedTask)
+                  || (selected.kind === "amendment" && selected.status === "open")
+                ) ? (
+                  <div className="detail-toolbar-primary">
+                    {prUrl ? (
+                      <a href={prUrl} target="_blank" rel="noreferrer" className="btn btn-primary pr-open" title={prUrl}>
+                        Open {prLabel(prUrl)}
+                        <ExternalLinkIcon />
+                      </a>
+                    ) : null}
+                    {selected.source_ref && selected.kind !== "escalation" ? (
+                      <button className="btn btn-primary" onClick={() => void openConversation()} disabled={openBusy}>
+                        {openBusy ? <Spinner /> : null}
+                        {openBusy ? "Opening…" : "Open conversation"}
+                      </button>
+                    ) : null}
+                    {selected.kind === "plan" && selected.status === "open" && linkedTask?.kind === "spec" ? (
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => void (async () => {
+                          if (actionsLocked) return;
+                          setActionBusy(true);
+                          setApprovePlanBusy(true);
+                          setActionError(null);
+                          setPlanConflict(null);
+                          setPlanNotice(null);
+                          try {
+                            const res = await api.approvePlan(linkedTask.id, planViewing.revisionId ?? undefined);
+                            if (planViewing.revisionId) clearPlanDraft(window.localStorage, linkedTask.id, planViewing.revisionId);
+                            const total = res.children.length;
+                            const errors = res.dispatch_errors ?? [];
+                            const dispatched = total - errors.length;
+                            const noun = total === 1 ? "task" : "tasks";
+                            if (errors.length === 0) {
+                              setPlanNotice({ kind: "ok", text: `Plan approved: ${total} ${noun} created and dispatched.` });
+                            } else {
+                              setPlanNotice({
+                                kind: "warn",
+                                text: `Plan approved: ${total} ${noun} created (${dispatched} dispatched). Dispatch failed for ${errors.map((e) => `${e.title}: ${e.error}`).join("; ")}`,
+                              });
+                            }
+                            applyItem({ ...selected, status: "resolved", resolved_ms: Date.now() });
+                            lockActions();
+                          } catch (err: unknown) {
+                            if (err instanceof ApiError && err.status === 409 && err.data?.current_revision_id) {
+                              setPlanConflict({
+                                fromRevisionId: planViewing.revisionId ?? "",
+                                fromVersion: planViewing.version ?? 1,
+                                toRevisionId: typeof err.data.current_revision_id === "string" ? err.data.current_revision_id : null,
+                                toVersion: typeof err.data.current_version === "number" ? err.data.current_version : null,
+                              });
+                            } else {
+                              setActionError(errText(err));
+                            }
+                          } finally {
+                            setApprovePlanBusy(false);
+                            setActionBusy(false);
+                          }
+                        })()}
+                        disabled={actionsLocked}
+                        title="Create and dispatch one task per sub-project, each carrying the contract"
+                      >
+                        {approvePlanBusy ? <Spinner /> : null}
+                        {approvePlanBusy ? "Approving…" : "Approve plan"}
+                      </button>
+                    ) : null}
+                    {selected.kind === "launch" && selected.status === "open" && linkedTask ? (
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => linkedTask.target && linkedTask.repo_path
+                          ? void runAction(async () => { await api.dispatchTask(linkedTask.id, {}); return api.resolveItem(selected.id); })
+                          : void (window.location.hash = "/tasks")}
+                        disabled={actionsLocked}
+                        title={linkedTask.target && linkedTask.repo_path ? "Start the agent on this task" : "Pick a repository and a harness on the task first"}
+                      >
+                        {actionBusy ? <Spinner /> : null}
+                        {linkedTask.target && linkedTask.repo_path ? "Launch" : "Open task"}
+                      </button>
+                    ) : null}
+                    {selected.kind === "amendment" && selected.status === "open" ? (
+                      <>
+                        <button className="btn btn-primary" disabled={actionsLocked} title="Write this amendment into the Jira ticket and onto the task"
+                          onClick={() => void runAction(() => api.applyAmendment(selected.id))}>
+                          {actionBusy ? <Spinner /> : null}Apply to Jira
+                        </button>
+                        <button className="btn" disabled={actionsLocked}
+                          onClick={() => void runAction(() => api.rejectAmendment(selected.id))}>Reject</button>
+                      </>
+                    ) : null}
+                  </div>
+                ) : null}
+                <div className="detail-toolbar-triage">
                   <button
                     className="btn"
                     onClick={() => void runAction(() => api.resolveItem(selected.id))}
@@ -1261,7 +1303,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                       ? "Answer the epic agent — your reply starts the next cycle…  (Cmd/Ctrl+Enter to send)"
                       : "Reply to the agent's terminal…  (Cmd/Ctrl+Enter to send)"}
                     value={replyText}
-                    rows={3}
+                    rows={2}
                     onChange={(e) => setReplyText(e.target.value)}
                     onKeyDown={onReplyKeyDown}
                   />
