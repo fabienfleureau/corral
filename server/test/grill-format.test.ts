@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseGrillRound, formatGrillAnswers } from '../../web/src/grill-format.ts';
+import { parseGrillRound, formatGrillAnswers, grillPreamble } from '../../web/src/grill-format.ts';
 
 test('parses numbered questions, choices and recommendations', () => {
   const round = parseGrillRound(`❓ **Q1** - **Threat model**: Who? Pick one or more:\n\n(a) User\n(b) Third party\n(c) Both\n➡️ (c). Both.\n\n---\n\n❓ Q2 - Scope?\n(a) Local\n(b) Remote\n➡️ (a). Local.`);
@@ -74,4 +74,17 @@ test('parses Q-prefixed headers with em-dash, colon inside bold, headings, and p
   assert.equal(round[2].id, 'Q3');
   assert.equal(round[2].prompt, '**Keep drafts locally?**');
   assert.deepEqual(round[2].choices, ['1. Yes', '2. No']);
+});
+
+test('grillPreamble extracts intro text before the first question and formatGrillAnswers appends optional note', () => {
+  const text = `Context from the codebase.\n\n---\n\n❓ **Q1:** Scope?\n1. Small\n2. Large\n➡️ 1.`;
+  assert.equal(grillPreamble(text), 'Context from the codebase.');
+  assert.equal(grillPreamble('❓ **Q1:** Scope?\n1. Small'), '');
+  assert.equal(grillPreamble(''), '');
+
+  const round = parseGrillRound(text);
+  assert.equal(
+    formatGrillAnswers(round, { Q1: '1. Small' }, 'Keep it minimal.'),
+    'Q1: 1. Small\n\nAdditional note: Keep it minimal.',
+  );
 });

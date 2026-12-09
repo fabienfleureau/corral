@@ -14,11 +14,12 @@ import { agentRunStatus, focusInboxItem, inProgressInboxItems, inProgressInboxTa
 import { browserStorage, readInboxFocus, rememberInboxFocus } from "../inbox-focus";
 import { INBOX_ACTION_COOLDOWN_MS, inboxActionsLocked } from "../inbox-action-lock";
 import { useVisibleInboxItems } from "../use-visible-inbox-items";
-import { inboxTitle, itemDisplayTitle } from "../inbox-title";
+import { inboxRowSubtitle, inboxTitle, itemDisplayTitle } from "../inbox-title";
+import { isItemUnread, markAllRead, markItemRead, markItemUnread, readInboxReadMap, writeInboxReadMap } from "../inbox-read";
 import { replyQuestions } from "../question-reply";
-import { parseGrillRound, formatGrillAnswers } from "../grill-format";
+import { formatGrillAnswers, grillPreamble, parseGrillRound } from "../grill-format";
 import { QuestionReply } from "../QuestionReply";
-import { GrillRoundDialog } from "../GrillRoundDialog";
+import { GrillRoundReply } from "../GrillRoundReply";
 import { TaskActionsMenu, useTaskHistory } from "../TaskHistory";
 import { ForkTaskDialog } from "../ForkTaskDialog";
 import { TangentDialog } from "../TangentDialog";
@@ -177,12 +178,14 @@ function ForcePrRefresh({ task, onChecked }: { task: Task; onChecked: () => void
   );
 }
 
-/** Report-level actions: history and the redacted copy share one overflow button. */
-function ReportActionsMenu({ item, task, version = 0, disabled = false, onFork, onTangent }: {
+/** Report-level actions: history, unread toggle, and the redacted copy share one overflow button. */
+function ReportActionsMenu({ item, task, version = 0, disabled = false, isUnread = false, onMarkUnread, onFork, onTangent }: {
   item: Item;
   task: Task | null;
   version?: number;
   disabled?: boolean;
+  isUnread?: boolean;
+  onMarkUnread?: (itemId: string) => void;
   onFork?: (task: Task) => void;
   onTangent?: (task: Task) => void;
 }) {
@@ -191,6 +194,9 @@ function ReportActionsMenu({ item, task, version = 0, disabled = false, onFork, 
   const markdown = useMemo(() => inboxReportMarkdown(item, task), [item, task]);
   const { copy, status } = useMarkdownCopy(markdown);
   const items: ActionItem[] = [];
+  if (item.status === "open" && !isUnread && onMarkUnread) {
+    items.push({ label: "Mark as unread", onSelect: () => onMarkUnread(item.id), title: "Mark this item as unread" });
+  }
   if (task) items.push({ label: "History", onSelect: show, title: "Every recorded event on this task" });
   if (task && onFork) items.push({ label: "Fork task…", onSelect: () => onFork(task), title: "Start a second attempt on its own branch and PR, in a sibling worktree" });
   if (task && onTangent) items.push({ label: "Ask a tangent…", onSelect: () => onTangent(task), title: "Ask a side question in a read-only task: the answer arrives here, the coding session is left alone" });
@@ -242,6 +248,8 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const { pins, togglePin, isPinned } = usePins("corral.inboxPins");
   const [focusMode, setFocusMode] = useState(() => readInboxFocus(browserStorage()));
   const [skippedFocusIds, setSkippedFocusIds] = useState<string[]>([]);
+  const [readMap, setReadMap] = useState(() => readInboxReadMap(browserStorage()));
+  const [unreadOnly, setUnreadOnly] = useState(false);
 
   const [replyText, setReplyText] = useState("");
   const [replyBusy, setReplyBusy] = useState(false);
@@ -255,7 +263,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const [actionError, setActionError] = useState<string | null>(null);
   const [openBusy, setOpenBusy] = useState(false);
   const [attachCmd, setAttachCmd] = useState<string | null>(null);
-  const [grillOpen, setGrillOpen] = useState(false);
   const [reminderOpen, setReminderOpen] = useState(false);
   const [planViewing, setPlanViewing] = useState<{ revisionId: string | null; version: number | null }>({ revisionId: null, version: null });
   const [planConflict, setPlanConflict] = useState<PlanStaleConflict | null>(null);
@@ -284,12 +291,15 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
     setTangentSource(task);
   }, []);
 
-  // A different item must not inherit an open interview round or stale plan notice.
+  // A different item must not inherit a stale plan notice.
   useEffect(() => {
-    setGrillOpen(false);
     setPlanConflict(null);
     setPlanViewing({ revisionId: null, version: null });
   }, [selected?.id]);
+
+  useEffect(() => {
+    writeInboxReadMap(browserStorage(), readMap);
+  }, [readMap]);
 
   // The cooldown outlives the selected item: the next one moves under the
   // same buttons as soon as the current item leaves the list.
@@ -356,6 +366,14 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   );
   const openItems = useMemo(() => openInboxItems(visibleItems), [visibleItems]);
   const items = statusFilter === "snoozed" ? snoozedItems : statusFilter === "in-progress" ? inProgressItems : openItems;
+  const unreadOpenCount = useMemo(
+    () => openItems.filter((item) => isItemUnread(item, readMap)).length,
+    [openItems, readMap],
+  );
+  const displayedItems = useMemo(
+    () => (statusFilter === "open" && unreadOnly ? openItems.filter((item) => isItemUnread(item, readMap)) : items),
+    [items, openItems, readMap, statusFilter, unreadOnly],
+  );
   useEffect(() => {
     const acknowledge = () => {
       if (active && !loading && !error && statusFilter === "open" && document.visibilityState === "visible") onSeen(items);
@@ -458,6 +476,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const applyItem = (updated: Item) => {
     setSelected(updated);
     setAllItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
+    setReadMap((prev) => markItemRead(prev, updated));
     refresh();
   };
 
@@ -491,7 +510,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
       const res = answers ? await api.replyAnswers(selected.id, answers) : permission ? await api.replyPermission(selected.id, permission) : await api.replyItem(selected.id, text);
       setReplyOk(res.sent_to ? `Sent to ${res.sent_to}` : "Sent to the epic agent");
       setReplyText("");
-      setGrillOpen(false);
       applyItem(res.item ?? { ...selected, status: "resolved", resolved_ms: Date.now(), snooze_until_ms: null });
       lockActions();
     } catch (err) {
@@ -547,6 +565,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   };
 
   const onReplyKeyDown = (ev: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (ev.nativeEvent.isComposing) return;
     if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
       ev.preventDefault();
       void sendReply();
@@ -596,9 +615,18 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const selectedTask = selectedTaskId ? inProgressTasks.find((task) => task.id === selectedTaskId) ?? null : null;
   const selectedTaskLocation = taskLocation(selectedTask, repos);
   const linkedTaskLocation = taskLocation(linkedTask, repos);
+  const grillSource = selected ? (selected.structured ? (selected.summary || selected.body) : selected.body) : "";
   const grillRound = selected && linkedTask && (linkedTask.kind === "grill" || linkedTask.kind === "grill-docs") && !selected.elicitation
-    ? parseGrillRound(selected.structured ? (selected.summary || selected.body) : selected.body)
+    ? parseGrillRound(grillSource)
     : [];
+  const structuredQuestions = selected ? replyQuestions(selected.elicitation) : [];
+  const showReplyComposer = selected !== null
+    && selected.kind !== "launch"
+    && selected.kind !== "amendment"
+    && selected.kind !== "wait"
+    && !(selected.kind === "plan" && linkedTask?.kind === "spec")
+    && grillRound.length === 0
+    && structuredQuestions.length === 0;
   const prUrl = selected ? itemPrUrl(selected.body, linkedTask?.pr_url) : null;
   /** An item the agent is handling reads as "in progress", not "open". */
   const selectedInProgress = selected !== null && isHandlingItem(selected) && selected.status === "open";
@@ -631,6 +659,27 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
           >
             <FocusIcon />
           </button>
+          <ActionsMenu
+            label="⋯"
+            title="Inbox list options"
+            items={[
+              {
+                label: unreadOnly ? "✓ Unread only" : "Unread only",
+                title: "Show only unread open items",
+                onSelect: () => {
+                  const next = !unreadOnly;
+                  setUnreadOnly(next);
+                  if (next && statusFilter !== "open") changeFilter("open");
+                },
+              },
+              {
+                label: "Mark all as read",
+                title: "Mark every open item as read",
+                disabled: unreadOpenCount === 0,
+                onSelect: () => setReadMap((prev) => markAllRead(prev, openItems)),
+              },
+            ]}
+          />
           <span className={`inbox-refresh-status ${error || syncRequest === "error" ? "inbox-refresh-error" : ""}`}
             role="status" aria-label={refreshStatus} title={refreshStatus}>
             {loading || syncRequest === "requesting" ? <Spinner /> : error || syncRequest === "error" ? "!" : "✓"}
@@ -676,62 +725,78 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               </div>
             );
           })}
-          {loading && items.length === 0 && (statusFilter !== "in-progress" || inProgressTasks.length === 0) ? (
+          {loading && displayedItems.length === 0 && (statusFilter !== "in-progress" || inProgressTasks.length === 0) ? (
             <div className="pane-note">
               <Spinner label="Loading…" />
             </div>
-          ) : items.length === 0 && (statusFilter !== "in-progress" || inProgressTasks.length === 0) ? (
-            <Callout tone="tip" className="empty-state">{statusFilter === "open" ? "Nothing needs you." : "Nothing here."}</Callout>
+          ) : displayedItems.length === 0 && (statusFilter !== "in-progress" || inProgressTasks.length === 0) ? (
+            statusFilter === "open" && unreadOnly && openItems.length > 0 ? (
+              <Callout
+                tone="tip"
+                className="empty-state"
+                actions={<button type="button" className="btn btn-sm" onClick={() => setUnreadOnly(false)}>Show all open</button>}
+              >
+                All caught up — no unread items.
+              </Callout>
+            ) : (
+              <Callout tone="tip" className="empty-state">{statusFilter === "open" ? "Nothing needs you." : "Nothing here."}</Callout>
+            )
           ) : (
-            items.map((item) => {
+            displayedItems.map((item) => {
               const needsYou = item.status === "open" && (item.kind === "question" || item.kind === "plan" || item.kind === "launch" || item.kind === "amendment" || item.kind === "escalation");
+              const unread = isItemUnread(item, readMap);
               const snoozed = item.status === "open" && !isHandlingItem(item) && item.snooze_until_ms !== null && item.snooze_until_ms > Date.now();
               const rowTask = item.task_id ? tasksById[item.task_id] : undefined;
               const rowLocation = statusFilter === "in-progress" ? taskLocation(rowTask, repos) : null;
               const rowPr = itemPrUrl(item.body, rowTask?.pr_url);
               const itemRef: QuickJumpRef = { kind: "item", id: item.id };
               const titleText = inboxTitle(item, sessions);
+              const rowGrillCount = item.kind === "question" && rowTask && (rowTask.kind === "grill" || rowTask.kind === "grill-docs") && !item.elicitation
+                ? parseGrillRound(item.structured ? (item.summary || item.body) : item.body).length
+                : 0;
+              const rowQuestionCount = item.kind === "question" ? replyQuestions(item.elicitation).length : 0;
+              const rowSubtitle = inboxRowSubtitle(item, { grillCount: rowGrillCount, questionCount: rowQuestionCount });
               return (
                 <div
                   key={item.id}
                   role="button"
                   tabIndex={0}
-                  className={`item-row ${needsYou ? "needs-you" : ""} ${selected?.id === item.id ? "selected" : ""}`}
-                  onClick={() => { setSelectedTaskId(null); setSelected(item); }}
+                  className={`item-row ${needsYou ? "needs-you" : ""} ${unread ? "unread" : ""} ${selected?.id === item.id ? "selected" : ""}`}
+                  onClick={() => {
+                    setSelectedTaskId(null);
+                    setSelected(item);
+                    setReadMap((prev) => markItemRead(prev, item));
+                  }}
                   onKeyDown={(e) => {
                     if (e.target !== e.currentTarget) return;
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       setSelectedTaskId(null);
                       setSelected(item);
+                      setReadMap((prev) => markItemRead(prev, item));
                     }
                   }}
                 >
                   <KindIcon kind={item.kind} />
                   <span className="item-row-main">
-                    <span className="item-row-title">{titleText}</span>
+                    <span className="item-row-title">
+                      {unread ? (
+                        <>
+                          <span className="item-unread-dot" aria-hidden="true" />
+                          <span className="visually-hidden">Unread: </span>
+                        </>
+                      ) : null}
+                      <span className="item-row-title-text">{titleText}</span>
+                    </span>
                     {rowLocation ? (
                       <span className="item-row-context" title={rowLocation.path}>
                         {rowLocation.isRepo ? rowLocation.label : rowLocation.path}
                       </span>
                     ) : null}
                     <span className="item-row-sub">
-                      <span className="kind-label">{item.kind}</span>
-                      <span>·</span>
-                      <span>{item.structured ? "structured" : "auto-captured"}</span>
-                      {item.kind === "pr" && item.status === "open" ? (
-                        <>
-                          {item.handling === 1 ? (
-                            <span className="badge badge-mine">agent working</span>
-                          ) : item.ready === 1 ? (
-                            <span className={`badge ${item.summary === "ready to merge" ? "badge-ready" : "badge-mine"}`}>{item.summary === "ready to merge" ? "ready to merge" : "ready for review"}</span>
-                          ) : (
-                            <span className="badge badge-wait">needs work</span>
-                          )}
-                          {item.ready === 1 && item.handling !== 1 ? <PrTriageBadge raw={item.triage} /> : null}
-                        </>
-                      ) : item.kind === "plan" && item.status === "open" && item.handling === 1 ? (
-                        <span className="badge badge-mine">agent revising</span>
+                      <span>{rowSubtitle}</span>
+                      {item.kind === "pr" && item.status === "open" && item.ready === 1 && item.handling !== 1 ? (
+                        <PrTriageBadge raw={item.triage} />
                       ) : null}
                     </span>
                   </span>
@@ -742,7 +807,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                         {timeAgo(item.created_ms)}
                       </span>
                     </span>
-                    {needsYou ? <span className="badge badge-urgent">needs you</span> : null}
                     {item.reminder_until_ms ? (
                       <span
                         className={`badge ${item.reminder_until_ms > now ? "badge-reminder" : "badge-reminder badge-reminder-due"}`}
@@ -836,28 +900,45 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             <div className="detail-head">
               <div className="detail-title-row">
                 <h2 className="detail-title">{selectedTask.title || selectedTask.prompt.trim().split("\n")[0] || "Untitled task"}</h2>
-                <PinButton
-                  pinned={isPinned({ kind: "task", id: selectedTask.id })}
-                  label={selectedTask.title || selectedTask.prompt.trim().split("\n")[0] || "Untitled task"}
-                  onToggle={() => togglePin({ kind: "task", id: selectedTask.id })}
-                />
-                {selectedTask.branch ? <ForcePrRefresh task={selectedTask} onChecked={refresh} /> : null}
+                <div className="detail-head-actions">
+                  <PinButton
+                    pinned={isPinned({ kind: "task", id: selectedTask.id })}
+                    label={selectedTask.title || selectedTask.prompt.trim().split("\n")[0] || "Untitled task"}
+                    onToggle={() => togglePin({ kind: "task", id: selectedTask.id })}
+                  />
+                  {selectedTask.branch ? <ForcePrRefresh task={selectedTask} onChecked={refresh} /> : null}
+                  {selectedTask.terminal_address ? (
+                    <button className="btn btn-primary" disabled={openBusy} onClick={() => void openTaskSession(selectedTask.terminal_address!)}>
+                      {openBusy ? "Opening…" : "View task"}
+                    </button>
+                  ) : null}
+                </div>
               </div>
-              <div className="detail-meta">
-                <span className="chip chip-static status-dispatched">in progress</span>
-                <AgentRunBadge status={agentRunStatus(selectedTask, sessions, terminals)} />
-                {selectedTaskLocation ? (
-                  <span className="task-context" title={selectedTaskLocation.path}>
-                    <span className={`chip chip-static${selectedTaskLocation.isRepo ? "" : " mono"}`}>
-                      {selectedTaskLocation.isRepo ? selectedTaskLocation.label : selectedTaskLocation.path}
+              <div className="detail-meta-bar">
+                <div className="detail-meta">
+                  <span className="chip chip-static status-dispatched">in progress</span>
+                  <AgentRunBadge status={agentRunStatus(selectedTask, sessions, terminals)} />
+                  {selectedTaskLocation ? (
+                    <span className="task-context" title={selectedTaskLocation.path}>
+                      <span className={`chip chip-static${selectedTaskLocation.isRepo ? "" : " mono"}`}>
+                        {selectedTaskLocation.isRepo ? selectedTaskLocation.label : selectedTaskLocation.path}
+                      </span>
+                      {selectedTaskLocation.isRepo ? <span className="mono muted task-context-path">{selectedTaskLocation.path}</span> : null}
                     </span>
-                    {selectedTaskLocation.isRepo ? <span className="mono muted task-context-path">{selectedTaskLocation.path}</span> : null}
-                  </span>
-                ) : null}
-                <JiraPill jiraKey={selectedTask.jira_key} jiraUrl={selectedTask.jira_url} />
+                  ) : null}
+                  <JiraPill jiraKey={selectedTask.jira_key} jiraUrl={selectedTask.jira_url} />
+                </div>
+                <div className="detail-triage-actions">
+                  <RequestArtifact key={selectedTask.id} task={selectedTask} />
+                  <button className="btn" disabled={actionsLocked} onClick={() => void archiveTask(selectedTask)} title="Archive this task and its session in Omnigent when it has one">
+                    Archive task
+                  </button>
+                  <TaskActionsMenu task={selectedTask} version={eventVersion} disabled={actionsLocked} onFork={openFork} onTangent={openTangent} />
+                </div>
               </div>
             </div>
             <div className="detail-body">
+              {actionError ? <Callout tone="danger" role="alert" className="action-error">{actionError}</Callout> : null}
               {agentRunStatus(selectedTask, sessions, terminals) === "paused" ? (
                 <QuotaPauseCallout until={terminals.find((t) => selectedTask.terminal_address ? t.address === selectedTask.terminal_address : t.task_id === selectedTask.id)?.paused_until_ms ?? null} />
               ) : null}
@@ -865,21 +946,6 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               <div className="detail-task-description" data-task-description="true">
                 <Markdown text={selectedTask.prompt} className="body-text" />
               </div>
-            </div>
-            <div className="detail-actions">
-              <div className="action-row">
-                {selectedTask.terminal_address ? (
-                  <button className="btn btn-primary" disabled={openBusy} onClick={() => void openTaskSession(selectedTask.terminal_address!)}>
-                    {openBusy ? "Opening…" : "View task"}
-                  </button>
-                ) : <span className="muted">No session available.</span>}
-                <RequestArtifact key={selectedTask.id} task={selectedTask} />
-                <TaskActionsMenu task={selectedTask} version={eventVersion} disabled={actionsLocked} onFork={openFork} onTangent={openTangent} />
-                <button className="btn" disabled={actionsLocked} onClick={() => void archiveTask(selectedTask)} title="Archive this task and its session in Omnigent when it has one">
-                  Archive task
-                </button>
-              </div>
-              {actionError ? <Callout tone="danger" role="alert" className="action-error">{actionError}</Callout> : null}
             </div>
           </>
         ) : !selected ? (
@@ -895,61 +961,197 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             <div className="detail-head">
               <div className="detail-title-row">
                 <h2 className="detail-title">{itemDisplayTitle(selected.title)}</h2>
-                <PinButton
-                  pinned={isPinned({ kind: "item", id: selected.id })}
-                  label={itemDisplayTitle(selected.title)}
-                  onToggle={() => togglePin({ kind: "item", id: selected.id })}
-                />
-                {prUrl ? (
-                  <a href={prUrl} target="_blank" rel="noreferrer" className="btn btn-primary pr-open" title={prUrl}>
-                    Open {prLabel(prUrl)}
-                    <ExternalLinkIcon />
-                  </a>
-                ) : null}
-                {selected.kind === "pr" && linkedTask?.branch ? <ForcePrRefresh task={linkedTask} onChecked={refresh} /> : null}
+                <div className="detail-head-actions">
+                  <PinButton
+                    pinned={isPinned({ kind: "item", id: selected.id })}
+                    label={itemDisplayTitle(selected.title)}
+                    onToggle={() => togglePin({ kind: "item", id: selected.id })}
+                  />
+                  {selected.kind === "pr" && linkedTask?.branch ? <ForcePrRefresh task={linkedTask} onChecked={refresh} /> : null}
+                  {prUrl ? (
+                    <a href={prUrl} target="_blank" rel="noreferrer" className="btn btn-primary pr-open" title={prUrl}>
+                      Open {prLabel(prUrl)}
+                      <ExternalLinkIcon />
+                    </a>
+                  ) : null}
+                  {selected.source_ref && selected.kind !== "escalation" ? (
+                    <button className="btn btn-primary" onClick={() => void openConversation()} disabled={openBusy}>
+                      {openBusy ? <Spinner /> : null}
+                      {openBusy ? "Opening…" : "Open conversation"}
+                    </button>
+                  ) : null}
+                  {selected.kind === "plan" && selected.status === "open" && linkedTask?.kind === "spec" ? (
+                    <button
+                      className="btn btn-primary"
+                      onClick={() => void (async () => {
+                        if (actionsLocked) return;
+                        setActionBusy(true);
+                        setApprovePlanBusy(true);
+                        setActionError(null);
+                        setPlanConflict(null);
+                        setPlanNotice(null);
+                        try {
+                          const res = await api.approvePlan(linkedTask.id, planViewing.revisionId ?? undefined);
+                          if (planViewing.revisionId) clearPlanDraft(window.localStorage, linkedTask.id, planViewing.revisionId);
+                          const total = res.children.length;
+                          const errors = res.dispatch_errors ?? [];
+                          const dispatched = total - errors.length;
+                          const noun = total === 1 ? "task" : "tasks";
+                          if (errors.length === 0) {
+                            setPlanNotice({ kind: "ok", text: `Plan approved: ${total} ${noun} created and dispatched.` });
+                          } else {
+                            setPlanNotice({
+                              kind: "warn",
+                              text: `Plan approved: ${total} ${noun} created (${dispatched} dispatched). Dispatch failed for ${errors.map((e) => `${e.title}: ${e.error}`).join("; ")}`,
+                            });
+                          }
+                          applyItem({ ...selected, status: "resolved", resolved_ms: Date.now() });
+                          lockActions();
+                        } catch (err: unknown) {
+                          if (err instanceof ApiError && err.status === 409 && err.data?.current_revision_id) {
+                            setPlanConflict({
+                              fromRevisionId: planViewing.revisionId ?? "",
+                              fromVersion: planViewing.version ?? 1,
+                              toRevisionId: typeof err.data.current_revision_id === "string" ? err.data.current_revision_id : null,
+                              toVersion: typeof err.data.current_version === "number" ? err.data.current_version : null,
+                            });
+                          } else {
+                            setActionError(errText(err));
+                          }
+                        } finally {
+                          setApprovePlanBusy(false);
+                          setActionBusy(false);
+                        }
+                      })()}
+                      disabled={actionsLocked}
+                      title="Create and dispatch one task per sub-project, each carrying the contract"
+                    >
+                      {approvePlanBusy ? <Spinner /> : null}
+                      {approvePlanBusy ? "Approving…" : "Approve plan"}
+                    </button>
+                  ) : null}
+                  {selected.kind === "launch" && selected.status === "open" && linkedTask ? (
+                    <button
+                      className="btn btn-primary"
+                      onClick={() => linkedTask.target && linkedTask.repo_path
+                        ? void runAction(async () => { await api.dispatchTask(linkedTask.id, {}); return api.resolveItem(selected.id); })
+                        : void (window.location.hash = "/tasks")}
+                      disabled={actionsLocked}
+                      title={linkedTask.target && linkedTask.repo_path ? "Start the agent on this task" : "Pick a repository and a harness on the task first"}
+                    >
+                      {actionBusy ? <Spinner /> : null}
+                      {linkedTask.target && linkedTask.repo_path ? "Launch" : "Open task"}
+                    </button>
+                  ) : null}
+                  {selected.kind === "amendment" && selected.status === "open" ? (
+                    <>
+                      <button className="btn btn-primary" disabled={actionsLocked} title="Write this amendment into the Jira ticket and onto the task"
+                        onClick={() => void runAction(() => api.applyAmendment(selected.id))}>
+                        {actionBusy ? <Spinner /> : null}Apply to Jira
+                      </button>
+                      <button className="btn" disabled={actionsLocked}
+                        onClick={() => void runAction(() => api.rejectAmendment(selected.id))}>Reject</button>
+                    </>
+                  ) : null}
+                </div>
               </div>
-              <div className="detail-meta">
-                <span className="chip chip-static">{selected.kind}</span>
-                <span className="chip chip-static">
-                  {selected.structured ? "structured report" : "auto-captured"}
-                </span>
-                {selected.kind === "pr" && selected.status === "open" ? (
-                  <>
-                    {selected.handling === 1 ? (
-                      <MetricChip label="PR readiness" tone="accent" value={`agent working — ${selected.summary || "PR loop"}`} />
-                    ) : selected.ready === 1 ? (
-                      <MetricChip
-                        label="PR readiness"
-                        tone={selected.summary === "ready to merge" ? "ok" : "accent"}
-                        value={selected.summary === "ready to merge" ? "ready to merge" : "ready for review"}
-                      />
-                    ) : (
-                      <MetricChip label="PR readiness" tone="warn" value={`needs work — ${selected.summary || "see body"}`} />
-                    )}
-                    <PrTriageBadge raw={selected.triage} detailed />
-                  </>
-                ) : null}
-                <span className={`chip chip-static status-${selectedInProgress ? "dispatched" : selected.status}`}>
-                  {selectedInProgress ? "in progress" : selected.status === "resolved" ? "acknowledged" : selected.status}
-                </span>
-                {linkedTask ? (
-                  <span className="meta-task">
-                    Task: <strong>{linkedTask.title || linkedTask.prompt.trim().split("\n")[0].slice(0, 120) || "Untitled task"}</strong>
-                    {selectedInProgress && linkedTaskLocation ? (
-                      <span className={`chip chip-static${linkedTaskLocation.isRepo ? "" : " mono"}`} title={linkedTaskLocation.path}>
-                        {linkedTaskLocation.isRepo ? linkedTaskLocation.label : linkedTaskLocation.path}
-                      </span>
-                    ) : null}
-                    <JiraPill jiraKey={linkedTask.jira_key} jiraUrl={linkedTask.jira_url} />
+              <div className="detail-meta-bar">
+                <div className="detail-meta">
+                  <span className="chip chip-static">{selected.kind}</span>
+                  {!selected.structured ? (
+                    <span className="chip chip-static">auto-captured</span>
+                  ) : null}
+                  {selected.kind === "pr" && selected.status === "open" ? (
+                    <>
+                      {selected.handling === 1 ? (
+                        <MetricChip label="PR readiness" tone="accent" value={`agent working — ${selected.summary || "PR loop"}`} />
+                      ) : selected.ready === 1 ? (
+                        <MetricChip
+                          label="PR readiness"
+                          tone={selected.summary === "ready to merge" ? "ok" : "accent"}
+                          value={selected.summary === "ready to merge" ? "ready to merge" : "ready for review"}
+                        />
+                      ) : (
+                        <MetricChip label="PR readiness" tone="warn" value={`needs work — ${selected.summary || "see body"}`} />
+                      )}
+                      <PrTriageBadge raw={selected.triage} detailed />
+                    </>
+                  ) : null}
+                  {(selectedInProgress || selected.status !== "open") ? (
+                    <span className={`chip chip-static status-${selectedInProgress ? "dispatched" : selected.status}`}>
+                      {selectedInProgress ? "in progress" : selected.status === "resolved" ? "acknowledged" : selected.status}
+                    </span>
+                  ) : null}
+                  {linkedTask ? (
+                    <span className="meta-task">
+                      Task: <strong>{linkedTask.title || linkedTask.prompt.trim().split("\n")[0].slice(0, 120) || "Untitled task"}</strong>
+                      {selectedInProgress && linkedTaskLocation ? (
+                        <span className={`chip chip-static${linkedTaskLocation.isRepo ? "" : " mono"}`} title={linkedTaskLocation.path}>
+                          {linkedTaskLocation.isRepo ? linkedTaskLocation.label : linkedTaskLocation.path}
+                        </span>
+                      ) : null}
+                      <JiraPill jiraKey={linkedTask.jira_key} jiraUrl={linkedTask.jira_url} />
+                    </span>
+                  ) : null}
+                  <span className="time muted" title={formatTs(selected.created_ms)}>
+                    {selected.status === "open" && !selectedInProgress ? `Waiting ${timeAgo(selected.created_ms)}` : timeAgo(selected.created_ms)}
                   </span>
-                ) : null}
-                <span className="time muted" title={formatTs(selected.created_ms)}>
-                  {timeAgo(selected.created_ms)}
-                </span>
+                </div>
+                <div className="detail-triage-actions">
+                  {linkedTask ? <RequestArtifact key={linkedTask.id} task={linkedTask} /> : null}
+                  <button
+                    className="btn"
+                    onClick={() => void runAction(() => api.resolveItem(selected.id))}
+                    disabled={actionsLocked || selected.status === "resolved"}
+                  >
+                    Acknowledge
+                  </button>
+                  <button
+                    className="btn"
+                    onClick={() => void runAction(() => api.archiveItem(selected.id))}
+                    disabled={actionsLocked || selected.status === "archived"}
+                  >
+                    Archive
+                  </button>
+                  <SnoozeButton
+                    key={selected.id}
+                    disabled={actionsLocked}
+                    onSnooze={(preset) => void runAction(() => api.snoozeItem(selected.id, snoozeUntil(preset)))}
+                    onRemind={() => setReminderOpen(true)}
+                  />
+                  <ReportActionsMenu
+                    item={selected}
+                    task={linkedTask}
+                    version={eventVersion}
+                    disabled={actionsLocked}
+                    isUnread={isItemUnread(selected, readMap)}
+                    onMarkUnread={(id) => setReadMap((prev) => markItemUnread(prev, id))}
+                    onFork={openFork}
+                    onTangent={openTangent}
+                  />
+                </div>
               </div>
+              {reminderOpen ? (
+                <ReminderDialog
+                  key={selected.id}
+                  kind="item"
+                  id={selected.id}
+                  title={selected.title}
+                  untilMs={selected.reminder_until_ms ?? null}
+                  note={selected.reminder_note ?? null}
+                  onSaved={() => undefined}
+                  onClose={() => setReminderOpen(false)}
+                />
+              ) : null}
             </div>
 
             <div className="detail-body">
+              {actionError ? <Callout tone="danger" role="alert" className="action-error">{actionError}</Callout> : null}
+              {attachCmd ? (
+                <div className="inline-ok">
+                  Open it yourself: <code className="mono">{attachCmd}</code>
+                </div>
+              ) : null}
               {linkedTask?.session_todos?.length ? (
                 <SessionTodosPanel todos={linkedTask.session_todos} collapsible defaultOpen={selectedInProgress} />
               ) : null}
@@ -966,6 +1168,28 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                     else refresh();
                   }}
                 />
+              ) : grillRound.length > 0 ? (
+                <>
+                  {grillPreamble(grillSource) ? <Markdown text={grillPreamble(grillSource)} className="body-text" /> : null}
+                  <GrillRoundReply
+                    key={selected.id + selected.updated_ms}
+                    questions={grillRound}
+                    disabled={replyBusy || actionsLocked || selected.status !== "open"}
+                    error={replyError}
+                    onSend={(answers, extraNote) => sendReply(formatGrillAnswers(grillRound, answers, extraNote))}
+                  />
+                </>
+              ) : structuredQuestions.length > 0 ? (
+                <>
+                  <ItemBody item={selected} />
+                  <QuestionReply
+                    key={selected.id + selected.elicitation}
+                    questions={structuredQuestions}
+                    disabled={replyBusy || actionsLocked || selected.status !== "open"}
+                    error={replyError}
+                    onSend={(answers) => sendReply("", undefined, answers)}
+                  />
+                </>
               ) : (
                 <ItemBody item={selected} />
               )}
@@ -986,222 +1210,81 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               ) : null}
             </div>
 
-            <div className={`detail-actions${grillRound.length > 0 ? " grill-actions" : ""}`}>
-              <div className="action-row">
-                {selected.source_ref && selected.kind !== "escalation" ? (
-                  <button className="btn btn-primary" onClick={() => void openConversation()} disabled={openBusy}>
-                    {openBusy ? <Spinner /> : null}
-                    {openBusy ? "Opening…" : "Open conversation"}
-                  </button>
-                ) : null}
-                {selected.kind === "plan" && selected.status === "open" && linkedTask?.kind === "spec" ? (
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => void (async () => {
-                      if (actionsLocked) return;
-                      setActionBusy(true);
-                      setApprovePlanBusy(true);
-                      setActionError(null);
-                      setPlanConflict(null);
-                      setPlanNotice(null);
-                      try {
-                        const res = await api.approvePlan(linkedTask.id, planViewing.revisionId ?? undefined);
-                        if (planViewing.revisionId) clearPlanDraft(window.localStorage, linkedTask.id, planViewing.revisionId);
-                        const total = res.children.length;
-                        const errors = res.dispatch_errors ?? [];
-                        const dispatched = total - errors.length;
-                        const noun = total === 1 ? "task" : "tasks";
-                        if (errors.length === 0) {
-                          setPlanNotice({ kind: "ok", text: `Plan approved: ${total} ${noun} created and dispatched.` });
-                        } else {
-                          setPlanNotice({
-                            kind: "warn",
-                            text: `Plan approved: ${total} ${noun} created (${dispatched} dispatched). Dispatch failed for ${errors.map((e) => `${e.title}: ${e.error}`).join("; ")}`,
-                          });
-                        }
-                        applyItem({ ...selected, status: "resolved", resolved_ms: Date.now() });
-                        lockActions();
-                      } catch (err: unknown) {
-                        if (err instanceof ApiError && err.status === 409 && err.data?.current_revision_id) {
-                          setPlanConflict({
-                            fromRevisionId: planViewing.revisionId ?? "",
-                            fromVersion: planViewing.version ?? 1,
-                            toRevisionId: typeof err.data.current_revision_id === "string" ? err.data.current_revision_id : null,
-                            toVersion: typeof err.data.current_version === "number" ? err.data.current_version : null,
-                          });
-                        } else {
-                          setActionError(errText(err));
-                        }
-                      } finally {
-                        setApprovePlanBusy(false);
-                        setActionBusy(false);
-                      }
-                    })()}
-                    disabled={actionsLocked}
-                    title="Create and dispatch one task per sub-project, each carrying the contract"
-                  >
-                    {approvePlanBusy ? <Spinner /> : null}
-                    {approvePlanBusy ? "Approving…" : "Approve plan"}
-                  </button>
-                ) : null}
-                {selected.kind === "launch" && selected.status === "open" && linkedTask ? (
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => linkedTask.target && linkedTask.repo_path
-                      ? void runAction(async () => { await api.dispatchTask(linkedTask.id, {}); return api.resolveItem(selected.id); })
-                      : void (window.location.hash = "/tasks")}
-                    disabled={actionsLocked}
-                    title={linkedTask.target && linkedTask.repo_path ? "Start the agent on this task" : "Pick a repository and a harness on the task first"}
-                  >
-                    {actionBusy ? <Spinner /> : null}
-                    {linkedTask.target && linkedTask.repo_path ? "Launch" : "Open task"}
-                  </button>
-                ) : null}
-                {selected.kind === "amendment" && selected.status === "open" ? (
-                  <>
-                    <button className="btn btn-primary" disabled={actionsLocked} title="Write this amendment into the Jira ticket and onto the task"
-                      onClick={() => void runAction(() => api.applyAmendment(selected.id))}>
-                      {actionBusy ? <Spinner /> : null}Apply to Jira
+            {showReplyComposer ? (
+              <div className="detail-actions">
+                <div className="reply-block">
+                  {(() => {
+                    try {
+                      const elicitation = selected.elicitation ? JSON.parse(selected.elicitation) as { kind?: string; persistPattern?: string } : null;
+                      if (elicitation?.kind !== "permission") return null;
+                      const choices = [
+                        { value: "approve", label: "Approve" },
+                        ...(elicitation.persistPattern ? [
+                          { value: "session", label: `Allow commands starting with ${elicitation.persistPattern} for this session` },
+                          { value: "always", label: `Always allow commands starting with ${elicitation.persistPattern}` },
+                        ] : []),
+                        { value: "reject", label: "Reject" },
+                      ];
+                      return <div className="option-row">{choices.map(({ value, label }) => (
+                        <button key={value} className={value === "approve" ? "btn btn-primary" : "btn option-btn"}
+                          onClick={() => void sendReply("", value)} disabled={replyBusy || actionsLocked || selected.status !== "open"}>{label}</button>
+                      ))}</div>;
+                    } catch { return null; }
+                  })()}
+                  {(() => {
+                    let options: string[] = [];
+                    try {
+                      options = selected.options ? (JSON.parse(selected.options) as string[]) : [];
+                    } catch {
+                      options = [];
+                    }
+                    return options.length > 0 ? (
+                      <div className="option-row">
+                        {options.map((opt) => (
+                          <button
+                            key={opt}
+                            className="btn option-btn"
+                            onClick={() => void sendReply(opt)}
+                            disabled={replyBusy || actionsLocked || selected.status !== "open"}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                        <span className="muted">…or type below</span>
+                      </div>
+                    ) : null;
+                  })()}
+                  <textarea
+                    ref={replyRef}
+                    className="reply-input"
+                    placeholder={selected.kind === "escalation"
+                      ? "Answer the epic agent — your reply starts the next cycle…  (Cmd/Ctrl+Enter to send)"
+                      : "Reply to the agent's terminal…  (Cmd/Ctrl+Enter to send)"}
+                    value={replyText}
+                    rows={3}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    onKeyDown={onReplyKeyDown}
+                  />
+                  <div className="reply-foot">
+                    <button className="btn btn-primary" onClick={() => void sendReply()} disabled={replyBusy || actionsLocked || !replyText.trim()}>
+                      {replyBusy ? <Spinner /> : null}
+                      {replyBusy ? "Sending…" : "Send & acknowledge"}
+                      <kbd className="kbd" aria-hidden="true">⌘↵</kbd>
                     </button>
-                    <button className="btn" disabled={actionsLocked}
-                      onClick={() => void runAction(() => api.rejectAmendment(selected.id))}>Reject</button>
-                  </>
-                ) : null}
-                {linkedTask ? <RequestArtifact key={linkedTask.id} task={linkedTask} /> : null}
-                <ReportActionsMenu item={selected} task={linkedTask} version={eventVersion} disabled={actionsLocked} onFork={openFork} onTangent={openTangent} />
-                <button
-                  className="btn"
-                  onClick={() => void runAction(() => api.resolveItem(selected.id))}
-                  disabled={actionsLocked || selected.status === "resolved"}
-                >
-                  Acknowledge
-                </button>
-                <button
-                  className="btn"
-                  onClick={() => void runAction(() => api.archiveItem(selected.id))}
-                  disabled={actionsLocked || selected.status === "archived"}
-                >
-                  Archive
-                </button>
-                <SnoozeButton
-                  key={selected.id}
-                  disabled={actionsLocked}
-                  onSnooze={(preset) => void runAction(() => api.snoozeItem(selected.id, snoozeUntil(preset)))}
-                  onRemind={() => setReminderOpen(true)}
-                />
+                    {replyOk ? <span className="inline-ok">{replyOk}</span> : null}
+                    {replyError ? <span className="inline-error">{replyError}</span> : null}
+                    {selected.snooze_until_ms !== null && selected.snooze_until_ms > now ? (
+                      <span className="muted">Snoozed until {formatTs(selected.snooze_until_ms)}</span>
+                    ) : null}
+                    {selected.reminder_until_ms ? (
+                      <span className="muted" title={selected.reminder_note ?? undefined}>
+                        Reminder {shortWhen(selected.reminder_until_ms)}{selected.reminder_note ? `: ${selected.reminder_note}` : ""}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
               </div>
-              {reminderOpen ? (
-                <ReminderDialog
-                  key={selected.id}
-                  kind="item"
-                  id={selected.id}
-                  title={selected.title}
-                  untilMs={selected.reminder_until_ms ?? null}
-                  note={selected.reminder_note ?? null}
-                  onSaved={() => undefined}
-                  onClose={() => setReminderOpen(false)}
-                />
-              ) : null}
-              {actionError ? <Callout tone="danger" role="alert" className="action-error">{actionError}</Callout> : null}
-              {attachCmd ? (
-                <div className="inline-ok">
-                  Open it yourself: <code className="mono">{attachCmd}</code>
-                </div>
-              ) : null}
-
-              {selected.kind === "launch" || selected.kind === "amendment" || selected.kind === "wait" || (selected.kind === "plan" && linkedTask?.kind === "spec") ? null : <div className="reply-block">
-                {grillRound.length > 0 ? <>
-                  <button type="button" className="btn btn-primary"
-                    title="Open the interview round in a modal"
-                    onClick={() => setGrillOpen(true)}>
-                    {selected.status === "open" ? "Answer" : "View"} questions ({grillRound.length})
-                  </button>
-                  {grillOpen ? <GrillRoundDialog
-                    key={selected.id + selected.updated_ms}
-                    questions={grillRound}
-                    title={linkedTask?.title || itemDisplayTitle(selected.title)}
-                    disabled={replyBusy || actionsLocked || selected.status !== "open"}
-                    error={replyError}
-                    onSend={(answers) => sendReply(formatGrillAnswers(grillRound, answers))}
-                    onClose={() => setGrillOpen(false)}
-                  /> : null}
-                </> : replyQuestions(selected.elicitation).length > 0 ? <>
-                  <QuestionReply key={selected.id + selected.elicitation}
-                    questions={replyQuestions(selected.elicitation)} disabled={replyBusy || actionsLocked || selected.status !== "open"}
-                    onSend={(answers) => sendReply("", undefined, answers)} />
-                  {replyError ? <span className="inline-error">{replyError}</span> : null}
-                </> : <>
-                {(() => {
-                  try {
-                    const elicitation = selected.elicitation ? JSON.parse(selected.elicitation) as { kind?: string; persistPattern?: string } : null;
-                    if (elicitation?.kind !== "permission") return null;
-                    const choices = [
-                      { value: "approve", label: "Approve" },
-                      ...(elicitation.persistPattern ? [
-                        { value: "session", label: `Allow commands starting with ${elicitation.persistPattern} for this session` },
-                        { value: "always", label: `Always allow commands starting with ${elicitation.persistPattern}` },
-                      ] : []),
-                      { value: "reject", label: "Reject" },
-                    ];
-                    return <div className="option-row">{choices.map(({ value, label }) => (
-                      <button key={value} className={value === "approve" ? "btn btn-primary" : "btn option-btn"}
-                        onClick={() => void sendReply("", value)} disabled={replyBusy || actionsLocked || selected.status !== "open"}>{label}</button>
-                    ))}</div>;
-                  } catch { return null; }
-                })()}
-                {(() => {
-                  let options: string[] = [];
-                  try {
-                    options = selected.options ? (JSON.parse(selected.options) as string[]) : [];
-                  } catch {
-                    options = [];
-                  }
-                  return options.length > 0 ? (
-                    <div className="option-row">
-                      {options.map((opt) => (
-                        <button
-                          key={opt}
-                          className="btn option-btn"
-                          onClick={() => void sendReply(opt)}
-                          disabled={replyBusy || actionsLocked || selected.status !== "open"}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                      <span className="muted">…or type below</span>
-                    </div>
-                  ) : null;
-                })()}
-                <textarea
-                  ref={replyRef}
-                  className="reply-input"
-                  placeholder={selected.kind === "escalation"
-                    ? "Answer the epic agent — your reply starts the next cycle…  (Cmd/Ctrl+Enter to send)"
-                    : "Reply to the agent's terminal…  (Cmd/Ctrl+Enter to send)"}
-                  value={replyText}
-                  rows={3}
-                  onChange={(e) => setReplyText(e.target.value)}
-                  onKeyDown={onReplyKeyDown}
-                />
-                <div className="reply-foot">
-                  <button className="btn btn-primary" onClick={() => void sendReply()} disabled={replyBusy || actionsLocked || !replyText.trim()}>
-                    {replyBusy ? <Spinner /> : null}
-                    {replyBusy ? "Sending…" : "Send & acknowledge"}
-                  </button>
-                  {replyOk ? <span className="inline-ok">{replyOk}</span> : null}
-                  {replyError ? <span className="inline-error">{replyError}</span> : null}
-                  {selected.snooze_until_ms !== null && selected.snooze_until_ms > now ? (
-                    <span className="muted">Snoozed until {formatTs(selected.snooze_until_ms)}</span>
-                  ) : null}
-                  {selected.reminder_until_ms ? (
-                    <span className="muted" title={selected.reminder_note ?? undefined}>
-                      Reminder {shortWhen(selected.reminder_until_ms)}{selected.reminder_note ? `: ${selected.reminder_note}` : ""}
-                    </span>
-                  ) : null}
-                </div>
-                </>}
-              </div>}
-            </div>
+            ) : null}
           </>
         )}
       </div>

@@ -55,6 +55,22 @@ export function parseGrillRound(text: string): GrillQuestion[] {
   }).filter((q) => q.prompt);
 }
 
-export function formatGrillAnswers(questions: GrillQuestion[], answers: Record<string, string | string[]>): string {
-  return questions.map((q) => `${q.id}: ${Array.isArray(answers[q.id]) ? (answers[q.id] as string[]).join('; ') : answers[q.id]}`).join('\n');
+export function grillPreamble(text: string): string {
+  if (!text) return '';
+  const match = HEADER.exec(text);
+  HEADER.lastIndex = 0;
+  if (!match || match.index === undefined) return text.trim();
+  return text.slice(0, match.index).replace(/\n\s*---\s*$/, '').trim();
+}
+
+export function formatGrillAnswers(
+  questions: GrillQuestion[],
+  answers: Record<string, string | string[]>,
+  extraNote?: string,
+): string {
+  const lines = questions
+    .map((q) => `${q.id}: ${Array.isArray(answers[q.id]) ? (answers[q.id] as string[]).join('; ') : answers[q.id]}`)
+    .join('\n');
+  const note = extraNote?.trim();
+  return note ? `${lines}\n\nAdditional note: ${note}` : lines;
 }
