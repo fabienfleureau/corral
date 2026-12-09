@@ -5,7 +5,7 @@ import type { KeyboardEvent } from "react";
 import { ApiError, api } from "../api";
 import type { Item, Repo, SessionInfo, Task, TrackedTerminal } from "../types";
 import { errText, formatTs, itemPrUrl, prLabel, shortWhen, snoozeUntil, timeAgo } from "../util";
-import { Callout, ExternalLinkIcon, MetricChip, FocusIcon, JiraPill, KindIcon, RefreshIcon, Spinner } from "../ui";
+import { ActionIcon, Callout, ExternalLinkIcon, MetricChip, FocusIcon, JiraPill, KindIcon, RefreshIcon, Spinner } from "../ui";
 import { Markdown } from "../markdown";
 import { ItemBody } from "../item-body";
 import { PlanView, type PlanStaleConflict } from "../PlanView";
@@ -1142,18 +1142,24 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                 ) : null}
                 <div className="detail-toolbar-triage">
                   <button
-                    className="btn"
+                    className="btn btn-compact"
                     onClick={() => void runAction(() => api.resolveItem(selected.id))}
                     disabled={actionsLocked || selected.status === "resolved"}
+                    aria-label="Acknowledge"
+                    title="Acknowledge: the item leaves the open queue"
                   >
-                    Acknowledge
+                    <ActionIcon name="acknowledge" />
+                    <span className="btn-label">Acknowledge</span>
                   </button>
                   <button
-                    className="btn"
+                    className="btn btn-compact"
                     onClick={() => void runAction(() => api.archiveItem(selected.id))}
                     disabled={actionsLocked || selected.status === "archived"}
+                    aria-label="Archive"
+                    title="Archive the item without acting on it"
                   >
-                    Archive
+                    <ActionIcon name="archive" />
+                    <span className="btn-label">Archive</span>
                   </button>
                   <SnoozeButton
                     key={selected.id}

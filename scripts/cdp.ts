@@ -6,7 +6,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const viewport = { width: 1440, height: 1000 };
+// 1440×1000 by default. Screenshots of a narrow/laptop layout set
+// CORRAL_FIXTURE_WIDTH (and optionally CORRAL_FIXTURE_HEIGHT).
+export const viewport = {
+  width: Number(process.env.CORRAL_FIXTURE_WIDTH ?? 1440),
+  height: Number(process.env.CORRAL_FIXTURE_HEIGHT ?? 1000),
+};
 
 export type Page = {
   send: (method: string, params?: Record<string, unknown>) => Promise<any>;

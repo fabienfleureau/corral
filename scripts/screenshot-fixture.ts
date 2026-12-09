@@ -681,7 +681,9 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
       options: null,
       ready: 0,
       triage: JSON.stringify(workTriage),
-      source_ref: null,
+      // Its task is dispatched, so the item was captured from a session: the
+      // header shows both primary actions (PR and conversation).
+      source_ref: "fixture-session-pr-work",
       task_id: "sample-pr-task",
       structured: 1,
       created_ms: now - 3 * 60 * 60_000,

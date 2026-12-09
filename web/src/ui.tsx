@@ -128,6 +128,43 @@ export function FocusIcon() {
   );
 }
 
+/** Stroke icons that stand in for a button label when the pane is too narrow
+ *  for labels. Hidden by default; the narrow container query in styles.css
+ *  swaps them for the label. */
+const actionIconPaths: Record<string, ReactNode> = {
+  acknowledge: <path d="m4.5 12.5 4.5 4.5L19.5 6.5" />,
+  archive: (
+    <>
+      <rect x="3" y="4" width="18" height="4.5" rx="1.2" />
+      <path d="M5 8.5V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V8.5" />
+      <path d="M10 12.5h4" />
+    </>
+  ),
+  snooze: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </>
+  ),
+};
+
+export function ActionIcon({ name }: { name: string }) {
+  return (
+    <svg
+      className="btn-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {actionIconPaths[name] ?? null}
+    </svg>
+  );
+}
+
 export function ExternalLinkIcon() {
   return (
     <svg
