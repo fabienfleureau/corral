@@ -97,7 +97,8 @@ both captures. Set `CORRAL_FIXTURE_THEME=dark` (or `light`, `system`) to capture
 palette other than the light default; it is saved before first paint. Set
 `CHROME` to the Chrome/Chromium executable if it is not at
 its default macOS location. The capture uses 1440×1000 pixels, a fresh profile,
-and a local random port. If Chrome fails in the sandbox, use the supported
+and a local random port; set `CORRAL_FIXTURE_WIDTH` (and optionally
+`CORRAL_FIXTURE_HEIGHT`) to capture a narrow or laptop-sized window. If Chrome fails in the sandbox, use the supported
 outside-sandbox permission. Inspect both PNGs with an image viewer before
 uploading; confirm the intended route, fixture data, and comparable framing.
 For a different UI state, use an isolated browser with the same fixture and

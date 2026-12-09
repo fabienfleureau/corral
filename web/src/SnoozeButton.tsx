@@ -3,6 +3,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { SNOOZE_PRESETS, type SnoozePreset } from "./util";
+import { ActionIcon } from "./ui";
 
 export { SNOOZE_PRESETS, type SnoozePreset };
 
@@ -83,15 +84,18 @@ export function SnoozeButton({
       <button
         ref={triggerRef}
         type="button"
-        className="btn snooze-trigger"
+        className="btn snooze-trigger btn-compact"
         disabled={disabled}
+        aria-label="Snooze"
+        title="Snooze this item until later"
         aria-expanded={open}
         aria-controls={popoverId}
         {...(supportsPopover
           ? { popoverTarget: popoverId }
           : { onClick: () => setOpen((v) => !v) })}
       >
-        Snooze
+        <ActionIcon name="snooze" />
+        <span className="btn-label">Snooze</span>
         <svg className="snooze-caret" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
           <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>

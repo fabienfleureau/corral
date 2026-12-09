@@ -1874,6 +1874,9 @@ select:focus {
   border-radius: var(--sheet-radius);
   background: var(--bg-sheet);
   box-shadow: var(--sheet-highlight), var(--sheet-shadow);
+  /* The header toolbar decides between labels and icons from the pane's own
+     width, not the window's: the inbox list is resizable. */
+  container: detail-pane / inline-size;
 }
 
 .plan-approve-notice {
@@ -1971,6 +1974,34 @@ select:focus {
 .detail-toolbar .btn {
   padding: 4px 9px;
   font-size: 12px;
+}
+
+/* Buttons that can give up their label to keep the toolbar on one row. The
+   icon is drawn only in the compact layout below, so wide panes keep the
+   labelled buttons unchanged. */
+.btn-compact .btn-icon {
+  display: none;
+  flex: none;
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+/* Below this pane width the labelled triage cluster no longer fits beside the
+   primary actions (a PR item shows two of them), so it wraps to a second row.
+   Icons keep it on one row: a third of the width, same one-click access. */
+@container detail-pane (inline-size < 660px) {
+  .detail-toolbar .btn-compact {
+    justify-content: center;
+    min-inline-size: 30px;
+    padding-inline: 8px;
+  }
+  .detail-toolbar .btn-compact .btn-label,
+  .detail-toolbar .btn-compact .snooze-caret {
+    display: none;
+  }
+  .detail-toolbar .btn-compact .btn-icon {
+    display: block;
+  }
 }
 
 /* The force refresh icon sits with the header controls, not the action row. */
