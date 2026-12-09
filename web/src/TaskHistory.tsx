@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api } from "./api";
-import { ActionStatus, ActionsMenu } from "./ActionsMenu";
+import { ActionStatus, ActionsMenu, type ActionItem } from "./ActionsMenu";
 import { CopyMarkdownButton, useMarkdownCopy } from "./RedactedMarkdown";
 import { detailRows, KIND_LABELS, taskHistoryMarkdown } from "./redacted-export";
 import type { Task, TaskEvent, TaskEventKind } from "./types";
@@ -212,7 +212,7 @@ export function useTaskHistory(taskId: string, title: string, version = 0) {
 
 /** History, description copy, fork and tangent stay behind one overflow button
  *  on task rows. The two workflow actions open dialogs the page owns. */
-export function TaskActionsMenu({ task, version = 0, disabled = false, onFork, onTangent }: {
+export function TaskActionsMenu({ task, version = 0, disabled = false, onFork, onTangent, extraItems = [] }: {
   task: Task;
   version?: number;
   disabled?: boolean;
@@ -220,6 +220,8 @@ export function TaskActionsMenu({ task, version = 0, disabled = false, onFork, o
   onFork?: (task: Task) => void;
   /** Open the tangent dialog for this task (a read-only side question). */
   onTangent?: (task: Task) => void;
+  /** Extra action items appended to the overflow menu. */
+  extraItems?: ActionItem[];
 }) {
   const title = task.title || task.prompt.trim().split("\n")[0] || "Untitled task";
   const { show, dialog } = useTaskHistory(task.id, title, version);
@@ -240,6 +242,7 @@ export function TaskActionsMenu({ task, version = 0, disabled = false, onFork, o
           ...(onTangent
             ? [{ label: "Ask a tangent…", onSelect: () => onTangent(task), title: "Ask a side question in a read-only task: the answer arrives in the inbox, the coding session is left alone" }]
             : []),
+          ...extraItems,
         ]}
       />
       <ActionStatus>{status}</ActionStatus>
