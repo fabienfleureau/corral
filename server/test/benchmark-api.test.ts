@@ -13,7 +13,7 @@ import type { WorkerBackend } from "../worker.ts";
 
 test("Benchmark HTTP API: suites, pin-task snapshot, synthetic tasks, repo settings, and leaderboard", async () => {
   const dir = mkdtempSync(join(tmpdir(), "corral-bench-api-"));
-  execFileSync("git", ["init", "-q", dir]);
+  execFileSync("git", ["init", "-q", "-b", "main", dir]);
   execFileSync("git", ["-C", dir, "config", "user.email", "test@example.com"]);
   execFileSync("git", ["-C", dir, "config", "user.name", "Test"]);
   execFileSync("git", ["-C", dir, "config", "commit.gpgsign", "false"]);

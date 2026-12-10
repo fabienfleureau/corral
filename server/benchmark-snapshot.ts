@@ -89,7 +89,9 @@ export function snapshotTaskForBenchmark(
     const baseRef = task.base_branch?.trim() || "HEAD";
     const resolved =
       (task.branch && runCli("git", ["-C", task.repo_path, "merge-base", baseRef, task.branch])) ||
+      (task.branch && runCli("git", ["-C", task.repo_path, "merge-base", `origin/${baseRef}`, task.branch])) ||
       runCli("git", ["-C", task.repo_path, "rev-parse", "--verify", `${baseRef}^{commit}`]) ||
+      runCli("git", ["-C", task.repo_path, "rev-parse", "--verify", `origin/${baseRef}^{commit}`]) ||
       runCli("git", ["-C", task.repo_path, "rev-parse", "--verify", "HEAD^{commit}"]);
     if (!resolved) {
       throw new Error("Could not resolve a base commit SHA for this task; provide base_sha manually");
