@@ -20,7 +20,7 @@ They are required when a change makes or revisits such a decision.
 | [0008](0008-kpi-memory-file.md) | Proposed | KPI research memory lives in the working directory |
 | [0009](0009-interview-working-directory.md) | Proposed | Interviews accept a folder or git repo; docs mode uses a PR only in a repo |
 | [0010](0010-killed-jira-tickets.md) | Proposed | Killed Jira tickets are terminal, not merged |
-| [0012](0012-terminal-tasks-release-worktrees.md) | Proposed | Terminal tasks release their worktree and branch |
+| [0012](0012-terminal-tasks-release-worktrees.md) | Proposed (session kept, see 0040) | Terminal tasks release their worktree and branch |
 | [0013](0013-kpi-status-artifacts.md) | Proposed | KPI status artifacts run as Claude tasks |
 | [0014](0014-antigravity-permission-bypass.md) | Proposed | Antigravity sessions run with permission bypass |
 | [0015](0015-annotated-multi-repo-plan-revisions.md) | Proposed | Annotated revisions and revision-pinned approval for multi-repo plans |
@@ -48,6 +48,7 @@ They are required when a change makes or revisits such a decision.
 | [0037](0037-self-waking-agent-waits.md) | Proposed | Self-waking agent waits pair `kind: "wait"` with omnigent's durable `sys_timer_set` and clear on resume |
 | [0038](0038-warm-paper-design-language.md) | Proposed (dark palette superseded by 0039) | Warm paper and charcoal palette, tiered tactile controls, and self-hosted JetBrains Mono; no longer mirrors omnigent's dark palette |
 | [0039](0039-cool-slate-dark-theme.md) | Proposed | Dark theme maps onto omnigent's dark tokens: near-black slate grounds, near-white primary, blue accent |
+| [0040](0040-finished-task-keeps-its-session.md) | Proposed | Releasing a finished task's worktree archives its session instead of deleting it, and the inbox stops linking to a session the backend no longer has |
 
 Records 0001 and 0002 predate this index and retain their original concise text.
 Their status here reflects the repository's existing product rules.

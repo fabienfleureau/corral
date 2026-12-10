@@ -43,6 +43,12 @@ const LIST_DEFAULT_WIDTH = 380;
 /** The detail pane never gets squeezed below this. */
 const DETAIL_MIN_WIDTH = 320;
 
+/** Omnigent has no page to open: the session was deleted, so say what happened
+ *  instead of leaving the human on a "session not found" tab (ADR 0040). */
+const SESSION_GONE =
+  "Omnigent no longer has this session: cleaning up a finished task's worktree used to delete it. "
+  + "Corral's task history and this report are what remain.";
+
 const STATUS_FILTERS: { key: StatusFilter; label: string }[] = [
   { key: "open", label: "Open" },
   { key: "snoozed", label: "Snoozed" },
@@ -548,7 +554,8 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
     setAttachCmd(null);
     try {
       const res = await api.openSession(selected.source_ref);
-      if (res.url) window.open(res.url, "_blank", "noopener");
+      if (res.gone) setActionError(SESSION_GONE);
+      else if (res.url) window.open(res.url, "_blank", "noopener");
     } catch (err) {
       setActionError(errText(err));
     } finally {
@@ -578,7 +585,8 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
     setActionError(null);
     try {
       const result = await api.openSession(address);
-      if (result.url) window.open(result.url, "_blank", "noopener");
+      if (result.gone) setActionError(SESSION_GONE);
+      else if (result.url) window.open(result.url, "_blank", "noopener");
     } catch (err) {
       setActionError(errText(err));
     } finally {

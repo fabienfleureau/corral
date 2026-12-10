@@ -55,7 +55,7 @@ through the API. The diagram groups responsibilities, not separate services.
 | Evidence export | [`shared/redacted-markdown.ts`](../shared/redacted-markdown.ts) redacts local paths, credentials and shell transcripts in the browser; the inbox and task history copy the result, with no download or export endpoint and nothing uploaded ([ADR 0025](adr/0025-redacted-evidence-export.md), [ADR 0028](adr/0028-focused-task-actions.md)) |
 | Agent control | [`server/agent-control.ts`](../server/agent-control.ts) exposes seven MCP tools (`corral_next`, `corral_create_task`, `corral_instruct`, `corral_inbox_list`, `corral_item_detail`, `corral_snooze_item`, `corral_ack_item`) through `POST /api/mcp` ([ADR 0004](adr/0004-agent-control-mcp.md), [ADR 0027](adr/0027-mcp-inbox-triage-tools.md)); dispatch, agent replies, and merges remain human-owned |
 | Improvement metrics | [`server/improvement-metrics.ts`](../server/improvement-metrics.ts) derives Improve-page metrics from aggregate queries over `metrics_events`, `items` and `tasks`, so evidence caps never skew them; [`server/improvement-evidence.ts`](../server/improvement-evidence.ts) embeds them in the improvement digest. The stopped-run rate counts the `task.stopped_escalated` marker that capture records on every escalation; the PR wait split reads `task.dispatched`, `item.ready_for_review` and the PR item's resolution |
-| Worktree cleanup | [`server/worktree-cleanup.ts`](../server/worktree-cleanup.ts) decides when a terminal task no longer needs its worktree and asks `WorkerBackend.cleanup`; an open PR item holds the branch, and a sweep after PR sync retries leftovers ([ADR 0012](adr/0012-terminal-tasks-release-worktrees.md)) |
+| Worktree cleanup | [`server/worktree-cleanup.ts`](../server/worktree-cleanup.ts) decides when a terminal task no longer needs its worktree and asks `WorkerBackend.releaseWorktree` (or `cleanup` when the backend cannot keep the session); an open PR item holds the branch, and a sweep after PR sync retries leftovers ([ADR 0012](adr/0012-terminal-tasks-release-worktrees.md), [ADR 0040](adr/0040-finished-task-keeps-its-session.md)) |
 | Session cleanup | [`server/session-cleanup.ts`](../server/session-cleanup.ts) periodically diagnoses why Corral-owned omnigent sessions remain live and archives/cleans confirmed orphans while ignoring external sessions and active or open-PR work ([ADR 0026](adr/0026-scheduled-orphaned-session-cleanup.md)) |
 
 `WorkerBackend` is an explicit interface that tests can replace with a fake.
@@ -99,9 +99,11 @@ when a concrete change needs a narrower responsibility.
    ([ADR 0022](adr/0022-task-outcome-and-keep-open.md)).
    The first sync that sees the merge records its time and the gate's last
    open snapshot on the task (`merged_ms`, `merge_readiness`).
-7. A done or archived task with no open PR item asks the backend to remove its
-   worktree and local branch. The sweep after PR sync retries leftovers and
-   failed removals.
+7. A done or archived task with no open PR item asks the backend to release its
+   worktree; the omnigent backend archives the session and removes the worktree
+   directory, so the item that reports the work still links to a readable
+   transcript ([ADR 0040](adr/0040-finished-task-keeps-its-session.md)). The
+   sweep after PR sync retries leftovers and failed removals.
 
 Polling runs in this process: the PR loop is scheduled every two minutes and
 pull listings every three minutes in `index.ts`. Provider rate limits, failures,

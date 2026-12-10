@@ -176,8 +176,14 @@ export interface WorkerBackend {
   /** Archive a resolved session without deleting its worktree. Backends may
    *  also detach it from any grouping and remove an empty group. */
   archive?(address: string): Promise<void>;
-  /** Remove the worktree a finished task created (best effort). */
+  /** Remove the worktree a finished task created and destroy the session with
+   *  it (best effort). Losing the transcript is the caller's explicit choice:
+   *  prefer `releaseWorktree` when the backend has it. */
   cleanup?(address: string): Promise<void>;
+  /** Remove the worktree a finished task created while keeping the session
+   *  readable (archived, not deleted). Inbox items keep a working link to the
+   *  agent's transcript. Throws when the worktree is left on disk. */
+  releaseWorktree?(address: string): Promise<void>;
   /** Session transcript — for the context drawer and handoff synthesis. */
   history(address: string): Promise<string>;
   /** Session tree: top-level sessions with children (task attribution). */

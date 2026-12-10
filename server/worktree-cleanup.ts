@@ -18,21 +18,24 @@ export function canCleanup(db: Db, task: Task | null | undefined): task is Task 
   return !db.hasOpenPrItem(task.id);
 }
 
-/** Remove the worktree and its local branch. Returns true only on success. */
+/** Remove the worktree and its local branch. Returns true only on success.
+ *  The backend keeps the session readable when it can (`releaseWorktree`), so
+ *  the inbox digest that points at its transcript still opens. */
 export async function cleanupFinishedTask(
   db: Db,
   backend: WorkerBackend,
   taskId: string,
   opts: { hub?: Hub; reason?: string } = {},
 ): Promise<boolean> {
-  if (!backend.cleanup) return false;
+  const release = backend.releaseWorktree ?? backend.cleanup;
+  if (!release) return false;
   let task: Task | undefined;
   try {
     const current = db.getTask(taskId);
     if (!canCleanup(db, current) || inFlight.has(taskId)) return false;
     task = current;
     inFlight.add(task.id);
-    await backend.cleanup(task.terminal_address!);
+    await release(task.terminal_address!);
     // The branch stays on the task as a record of what was delivered; the
     // backend deleted the git branch and worktree, not the task history.
     db.updateTask(task.id, { worktree_path: null });
@@ -64,7 +67,7 @@ export async function cleanupTerminalWorktrees(
   backend: WorkerBackend,
   opts: { hub?: Hub } = {},
 ): Promise<number> {
-  if (!backend.cleanup) return 0;
+  if (!backend.releaseWorktree && !backend.cleanup) return 0;
   const tasks = db.listCleanupCandidateTasks();
   const results = await mapLimit(tasks, 4, (task) => cleanupFinishedTask(db, backend, task.id, {
     hub: opts.hub,

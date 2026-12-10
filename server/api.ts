@@ -158,6 +158,18 @@ async function sessionFactsFor(state: AppState, addresses: string[]): Promise<Ma
   }
 }
 
+/** True only when the backend says the session does not exist. A backend that
+ *  cannot look one up, or a failed lookup, keeps the link: a broken omnigent
+ *  must not turn into "this session is gone". */
+async function sessionGone(backend: WorkerBackend, address: string): Promise<boolean> {
+  if (typeof backend.get !== "function") return false;
+  try {
+    return (await backend.get(address, { strict: true })) === null;
+  } catch {
+    return false;
+  }
+}
+
 type Handler = (req: IncomingMessage, res: ServerResponse, ctx: { body: unknown; params: Record<string, string>; url: URL }) => void | Promise<void>;
 
 function json(res: ServerResponse, status: number, data: unknown): void {
@@ -1102,12 +1114,13 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     const task = state.db.getTask(params.id);
     if (!task) return json(res, 404, { error: "task not found" });
     if (!task.worktree_path) return json(res, 400, { error: "task has no worktree" });
-    if (!task.terminal_address || !state.backend.cleanup) {
+    const release = state.backend.releaseWorktree ?? state.backend.cleanup;
+    if (!task.terminal_address || !release) {
       json(res, 501, { error: "this backend cannot remove worktrees" });
       return;
     }
     try {
-      await state.backend.cleanup(task.terminal_address);
+      await release(task.terminal_address);
       state.db.updateTask(task.id, { worktree_path: null });
       state.db.recordMetric("task.worktree_removed", task.id, {});
       json(res, 200, { ok: true });
@@ -1268,12 +1281,14 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
 
   on("POST", "/api/terminals/:address/open", async (_req, res, { params }) => {
     const url = state.backend.inspectUrl?.(params.address) ?? null;
-    if (url) {
-      state.db.recordMetric("session.opened", params.address, { url });
-      json(res, 200, { ok: true, opened: false, url });
-      return;
+    if (!url) return json(res, 200, { ok: true, opened: false });
+    // A session a finished task's cleanup deleted (ADR 0012, before ADR 0040)
+    // opens on omnigent's "session not found" page: say it is gone instead.
+    if (await sessionGone(state.backend, params.address)) {
+      return json(res, 200, { ok: true, opened: false, gone: true });
     }
-    json(res, 200, { ok: true, opened: false });
+    state.db.recordMetric("session.opened", params.address, { url });
+    json(res, 200, { ok: true, opened: false, url });
   });
 
   const sessionCleanup = state.sessionCleanup ??= new SessionCleanupRunner(state.db, state.backend, {
