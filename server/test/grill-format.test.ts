@@ -76,6 +76,75 @@ test('parses Q-prefixed headers with em-dash, colon inside bold, headings, and p
   assert.deepEqual(round[2].choices, ['1. Yes', '2. No']);
 });
 
+test('keeps a numbered list of context items out of the choices when the answers are lettered', () => {
+  const round = parseGrillRound(`---
+
+❓ **Q4** - **Périmètre des briques à inclure dans le design cible**
+
+La doc rassemble plusieurs mécanismes :
+1. Modes \`Static\` / \`Interactive\` + Agreement explicite
+2. Challenge depth par domaine
+3. Plan structuré avec révisions annotées
+
+Quel périmètre veux-tu couvrir dans ce design ?
+- **A. Les 5 briques cœur** (1 à 5) dans le design cible.
+- **B. Scope resserré** : uniquement l'unification \`Interview → Plan → Build\`.
+- **C. Tout inclure (1 à 6)**.
+
+➡️ **Option A** — inclure les 5 briques cœur. OK ?`);
+  assert.equal(round.length, 1);
+  assert.equal(round[0].id, 'Q4');
+  assert.deepEqual(round[0].choices, [
+    'A. Les 5 briques cœur (1 à 5) dans le design cible.',
+    "B. Scope resserré : uniquement l'unification `Interview → Plan → Build`.",
+    'C. Tout inclure (1 à 6).',
+  ]);
+  // The numbered list stays above the question, in the order it was written.
+  assert.equal(
+    round[0].prompt,
+    [
+      '**Périmètre des briques à inclure dans le design cible**',
+      '',
+      'La doc rassemble plusieurs mécanismes :',
+      '1. Modes `Static` / `Interactive` + Agreement explicite',
+      '2. Challenge depth par domaine',
+      '3. Plan structuré avec révisions annotées',
+      '',
+      'Quel périmètre veux-tu couvrir dans ce design ?',
+    ].join('\n'),
+  );
+  assert.equal(round[0].multiple, false);
+  assert.equal(round[0].recommendation, 'Option A — inclure les 5 briques cœur. OK ?');
+});
+
+test('folds a list nested under a choice into that choice instead of making it choices', () => {
+  const round = parseGrillRound(`❓ **Q2** - **Étapes composables : quel modèle ?**
+
+Quel modèle d'étapes veux-tu ?
+- **A. Parcours composable à étapes optionnelles** :
+  1. **Direct** : build directement, pas de gate de plan.
+  2. **Plan** : plan statique → approbation → build.
+- **B. Plan obligatoire** : plus de build direct sans plan.
+
+➡️ **Option A**.`);
+  assert.deepEqual(round[0].choices, [
+    'A. Parcours composable à étapes optionnelles : 1. Direct : build directement, pas de gate de plan. 2. Plan : plan statique → approbation → build.',
+    'B. Plan obligatoire : plus de build direct sans plan.',
+  ]);
+  assert.equal(round[0].prompt, "**Étapes composables : quel modèle ?**\n\nQuel modèle d'étapes veux-tu ?");
+});
+
+test('still treats a numbered answer list as choices when no choice is lettered', () => {
+  const round = parseGrillRound(`❓ **Q1** - **Périmètre**
+
+Quelles briques garder ?
+1. Notes
+2. ADR
+➡️ 1.`);
+  assert.deepEqual(round[0].choices, ['1. Notes', '2. ADR']);
+  assert.equal(round[0].prompt, '**Périmètre**\n\nQuelles briques garder ?');
+});
+
 test('grillPreamble extracts intro text before the first question and formatGrillAnswers appends optional note', () => {
   const text = `Context from the codebase.\n\n---\n\n❓ **Q1:** Scope?\n1. Small\n2. Large\n➡️ 1.`;
   assert.equal(grillPreamble(text), 'Context from the codebase.');
