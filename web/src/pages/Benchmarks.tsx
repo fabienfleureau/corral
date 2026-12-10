@@ -20,6 +20,8 @@ import type {
 } from "../types";
 import { Callout, Spinner } from "../ui";
 import { errText, formatTs } from "../util";
+import type { ModelOption } from "../task-page";
+import { ModelSettings } from "./Tasks";
 
 type BenchTab = "leaderboard" | "runs" | "suites" | "judges";
 
@@ -46,6 +48,54 @@ function formatCost(usd: number | null): string {
   return `$${usd.toFixed(3)}`;
 }
 
+/** Harness → model → reasoning selectors, same controls as task dispatch.
+ *  Changing harness resets model and reasoning, since catalogs differ. */
+function ConfFields({
+  catalog,
+  harnesses,
+  harness,
+  model,
+  reasoning,
+  onChange,
+}: {
+  catalog: Record<string, ModelOption[]>;
+  harnesses: string[];
+  harness: string;
+  model: string;
+  reasoning: string;
+  onChange: (next: { harness: string; model: string; reasoning: string }) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="bench-conf-row">
+      <label className="field" htmlFor={`${id}-harness`}>
+        <span>Harness</span>
+        <select
+          id={`${id}-harness`}
+          value={harness}
+          onChange={(e) => onChange({ harness: e.target.value, model: "", reasoning: "" })}
+        >
+          {harnesses.length === 0 ? <option value="">No configured harnesses</option> : null}
+          {harness && !harnesses.includes(harness) ? <option value={harness}>{harness}</option> : null}
+          {harnesses.map((h) => <option key={h} value={h}>{h}</option>)}
+        </select>
+      </label>
+      <ModelSettings
+        models={catalog[harness] ?? []}
+        model={model}
+        reasoning={reasoning}
+        setModel={(next) => onChange({ harness, model: next, reasoning })}
+        setReasoning={(next) => onChange({ harness, model, reasoning: next })}
+        fieldClass="field"
+      />
+    </div>
+  );
+}
+
+function confSummary(c: { harness: string; model: string | null; reasoning: string | null }): string {
+  return [c.harness, c.model ?? "harness default", c.reasoning ?? null].filter(Boolean).join(" · ");
+}
+
 export function BenchmarksPage({ eventVersion }: { eventVersion: number }) {
   const [suites, setSuites] = useState<BenchmarkSuite[]>([]);
   const [selectedSuiteId, setSelectedSuiteId] = useState<string>("");
@@ -57,6 +107,7 @@ export function BenchmarksPage({ eventVersion }: { eventVersion: number }) {
   const [repoSettings, setRepoSettings] = useState<BenchmarkRepoSetting[]>([]);
   const [favorites, setFavorites] = useState<Favorite[]>([]);
   const [repos, setRepos] = useState<Repo[]>([]);
+  const [catalog, setCatalog] = useState<Record<string, ModelOption[]>>({});
   const [harnesses, setHarnesses] = useState<string[]>(["claude", "codex", "opencode", "antigravity"]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +135,21 @@ export function BenchmarksPage({ eventVersion }: { eventVersion: number }) {
       setRepos(repoList);
       const hKeys = Object.keys(cfg.agents ?? {});
       if (hKeys.length > 0) setHarnesses(hKeys);
+      // Model catalog per harness, same source as the task dispatch picker.
+      // Not awaited: page must not wait on the worker backend (up to its
+      // deadline) just to show suites. Falls back to configured harness
+      // names with free-text model entry when the backend does not answer.
+      void api.listHarnesses()
+        .then((res) => {
+          const names = res.harnesses.map((h) => h.harness);
+          if (names.length > 0) {
+            setHarnesses(names);
+            setCatalog(Object.fromEntries(res.harnesses.map((h) => [h.harness, h.models ?? []])));
+          }
+        })
+        .catch(() => {
+          setCatalog((prev) => (Object.keys(prev).length > 0 ? prev : Object.fromEntries((hKeys.length > 0 ? hKeys : ["claude", "codex", "opencode", "antigravity"]).map((h) => [h, []]))));
+        });
       setSelectedSuiteId((prev) => (prev && suiteList.some((s) => s.id === prev) ? prev : suiteList[0]?.id ?? ""));
       setError(null);
     } catch (err: unknown) {
@@ -199,6 +265,16 @@ export function BenchmarksPage({ eventVersion }: { eventVersion: number }) {
         </Callout>
       ) : null}
 
+      {activeSuite ? (
+        <dl className="bench-stats" aria-label="Suite summary">
+          <div><dt>Tasks</dt><dd>{tasks.length}</dd></div>
+          <div><dt>Judges</dt><dd>{activeSuite.judges.length}</dd></div>
+          <div><dt>Runs</dt><dd>{runs.length}</dd></div>
+          <div><dt>Latest run</dt><dd>{runs[0] ? <span className={`badge status-${runs[0].status}`}>{runs[0].status}</span> : "—"}</dd></div>
+          <div><dt>Repeats / task</dt><dd>{activeSuite.runs_per_task || 1}</dd></div>
+        </dl>
+      ) : null}
+
       {creatingSuite ? (
         <form className="card bench-new-suite" onSubmit={handleCreateSuite}>
           <h2>New benchmark suite</h2>
@@ -241,6 +317,9 @@ export function BenchmarksPage({ eventVersion }: { eventVersion: number }) {
                   onKeyDown={(e) => onTabKeyDown(i, e)}
                 >
                   {t.label}
+                  {t.key === "runs" && runs.length > 0 ? <span className="bench-tab-count">{runs.length}</span> : null}
+                  {t.key === "suites" ? <span className="bench-tab-count">{tasks.length}</span> : null}
+                  {t.key === "judges" ? <span className="bench-tab-count">{activeSuite.judges.length}</span> : null}
                 </button>
               );
             })}
@@ -269,6 +348,7 @@ export function BenchmarksPage({ eventVersion }: { eventVersion: number }) {
                 runs={runs}
                 favorites={favorites}
                 harnesses={harnesses}
+                catalog={catalog}
                 onRefresh={() => void loadSuiteDetails(activeSuite.id, selectedRunId)}
                 onNotify={setNotice}
                 onError={setError}
@@ -296,6 +376,7 @@ export function BenchmarksPage({ eventVersion }: { eventVersion: number }) {
                 suite={activeSuite}
                 favorites={favorites}
                 harnesses={harnesses}
+                catalog={catalog}
                 onSaved={async () => {
                   await loadAll();
                   setNotice("Judge panel saved.");
@@ -410,6 +491,7 @@ function LeaderboardPanel({
             <caption id={captionId} className="sr-only">Benchmark leaderboard for {suite.name}</caption>
             <thead>
               <tr>
+                <th><span className="sr-only">Rank</span></th>
                 <th>Candidate Conf</th>
                 <th>Composite</th>
                 <th>Pass Rate</th>
@@ -422,8 +504,9 @@ function LeaderboardPanel({
               </tr>
             </thead>
             <tbody>
-              {leaderboard.rows.map((row) => (
+              {leaderboard.rows.map((row, rowIdx) => (
                 <tr key={row.candidate_key}>
+                  <td className="bench-rank" data-label="Rank">{rowIdx + 1}</td>
                   <th>
                     <div className="bench-cand-name">{row.candidate_label}</div>
                     <div className="muted mono bench-cand-meta">
@@ -432,8 +515,11 @@ function LeaderboardPanel({
                       {row.candidate.reasoning ? ` (${row.candidate.reasoning})` : ""}
                     </div>
                   </th>
-                  <td data-label="Composite">
+                  <td data-label="Composite" className={`bench-score-${row.avg_composite == null ? "none" : row.avg_composite >= 85 ? "high" : row.avg_composite >= 70 ? "mid" : "low"}`}>
                     <span className="bench-score-pill">{row.avg_composite != null ? row.avg_composite.toFixed(1) : "—"}</span>
+                    {row.avg_composite != null ? (
+                      <span className="bench-score-bar" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(100, row.avg_composite))}%` }} /></span>
+                    ) : null}
                   </td>
                   <td data-label="Pass Rate">{row.pass_rate != null ? `${row.pass_rate.toFixed(0)}%` : "—"}</td>
                   <td data-label="Raw Judge">{row.avg_raw_judge != null ? row.avg_raw_judge.toFixed(1) : "—"}</td>
@@ -487,6 +573,7 @@ function RunsPanel({
   runs,
   favorites,
   harnesses,
+  catalog,
   onRefresh,
   onNotify,
   onError,
@@ -497,6 +584,7 @@ function RunsPanel({
   runs: BenchmarkRun[];
   favorites: Favorite[];
   harnesses: string[];
+  catalog: Record<string, ModelOption[]>;
   onRefresh: () => void;
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
@@ -516,6 +604,10 @@ function RunsPanel({
   const [includeReviewer, setIncludeReviewer] = useState(false);
   const [pauseOnQuota, setPauseOnQuota] = useState(true);
   const [starting, setStarting] = useState(false);
+
+  useEffect(() => {
+    if (harnesses.length > 0 && !harnesses.includes(adHocHarness)) setAdHocHarness(harnesses[0]);
+  }, [harnesses, adHocHarness]);
 
   const toggleFav = (name: string) => {
     setSelectedFavorites((prev) =>
@@ -615,13 +707,16 @@ function RunsPanel({
 
         <div className="bench-form-block">
           <strong>Ad-hoc candidate conf</strong>
-          <div className="bench-inline-row">
-            <select value={adHocHarness} onChange={(e) => setAdHocHarness(e.target.value)} aria-label="Ad-hoc harness">
-              {harnesses.map((h) => <option key={h} value={h}>{h}</option>)}
-            </select>
-            <input value={adHocModel} onChange={(e) => setAdHocModel(e.target.value)} placeholder="model (blank = smart route)" aria-label="Ad-hoc model" />
-            <input value={adHocReasoning} onChange={(e) => setAdHocReasoning(e.target.value)} placeholder="reasoning (optional)" aria-label="Ad-hoc reasoning" />
-            <button type="button" className="btn" onClick={addAdHoc}>Add conf</button>
+          <ConfFields
+            catalog={catalog}
+            harnesses={harnesses}
+            harness={adHocHarness}
+            model={adHocModel}
+            reasoning={adHocReasoning}
+            onChange={({ harness: h, model: m, reasoning: r }) => { setAdHocHarness(h); setAdHocModel(m); setAdHocReasoning(r); }}
+          />
+          <div>
+            <button type="button" className="btn" onClick={addAdHoc} disabled={!adHocHarness}>Add conf</button>
           </div>
           {adHocCandidates.length > 0 ? (
             <div className="bench-chip-list">
@@ -918,12 +1013,14 @@ function JudgePanelView({
   suite,
   favorites,
   harnesses,
+  catalog,
   onSaved,
   onError,
 }: {
   suite: BenchmarkSuite;
   favorites: Favorite[];
   harnesses: string[];
+  catalog: Record<string, ModelOption[]>;
   onSaved: () => Promise<void>;
   onError: (msg: string) => void;
 }) {
@@ -936,6 +1033,10 @@ function JudgePanelView({
   useEffect(() => {
     setJudges(suite.judges);
   }, [suite.id, suite.judges]);
+
+  useEffect(() => {
+    if (harnesses.length > 0 && !harnesses.includes(harness)) setHarness(harnesses[0]);
+  }, [harnesses, harness]);
 
   const addFavJudge = (fav: Favorite) => {
     setJudges((prev) => [
@@ -972,29 +1073,46 @@ function JudgePanelView({
     }
   };
 
-  return (
-    <div className="card bench-section">
-      <h2>Blind multi-judge panel ({judges.length})</h2>
-      <p className="muted">Configure 2–3 diverse judge confs (e.g. Claude + Codex + Gemini). Judges never see which candidate model/harness produced the diff.</p>
+  const judgeHarnesses = judges.map((j) => j.harness);
+  const duplicateHarness = judgeHarnesses.some((h, i) => judgeHarnesses.indexOf(h) !== i);
 
-      <ul className="bench-task-list">
+  return (
+    <div className="card bench-section bench-judge-panel">
+      <div>
+        <h2>Blind multi-judge panel ({judges.length})</h2>
+        <p className="muted">Configure 2–3 diverse judges (e.g. Claude + Codex + Gemini). Judges never see which candidate model/harness produced the diff.</p>
+      </div>
+      {judges.length < 2 ? (
+        <Callout tone="warn" role="status"><p>Add at least two judges so a single conf cannot swing the score.</p></Callout>
+      ) : null}
+      {duplicateHarness ? (
+        <Callout tone="warn" role="status"><p>Two judges share a harness. Different harnesses catch different blind spots.</p></Callout>
+      ) : null}
+
+      <ol className="bench-judge-list">
         {judges.map((j, idx) => (
-          <li key={`${j.label}-${idx}`} className="bench-task-item">
-            <div>
-              <strong>Judge {idx + 1}: {j.label}</strong>
-              <div className="muted mono">{j.harness}{j.model ? ` · ${j.model}` : ""}{j.reasoning ? ` (${j.reasoning})` : ""}</div>
+          <li key={`${j.label}-${idx}`} className="bench-judge-card">
+            <span className="bench-judge-num" aria-hidden="true">{idx + 1}</span>
+            <div className="bench-judge-main">
+              <strong>{j.label}</strong>
+              <span className="bench-judge-chips">
+                <span className="badge">{j.harness}</span>
+                <span className="badge badge-mute">{j.model ?? "harness default model"}</span>
+                <span className="badge badge-mute">{j.reasoning ?? "default reasoning"}</span>
+              </span>
             </div>
             <button type="button" className="btn" onClick={() => setJudges((prev) => prev.filter((_, i) => i !== idx))}>Remove</button>
           </li>
         ))}
-      </ul>
+      </ol>
+      {judges.length === 0 ? <p className="muted">No judges yet. Add one below — runs without judges only get deterministic checks.</p> : null}
 
       {favorites.length > 0 ? (
         <div className="bench-form-block">
           <strong>Quick-add from Favorites</strong>
           <div className="bench-chip-list">
             {favorites.map((fav) => (
-              <button key={fav.name} type="button" className="btn" onClick={() => addFavJudge(fav)}>+ {fav.name}</button>
+              <button key={fav.name} type="button" className="btn" onClick={() => addFavJudge(fav)}>+ {fav.name} <span className="muted mono">{confSummary(fav)}</span></button>
             ))}
           </div>
         </div>
@@ -1002,13 +1120,16 @@ function JudgePanelView({
 
       <div className="bench-form-block">
         <strong>Add ad-hoc judge</strong>
-        <div className="bench-inline-row">
-          <select value={harness} onChange={(e) => setHarness(e.target.value)} aria-label="Judge harness">
-            {harnesses.map((h) => <option key={h} value={h}>{h}</option>)}
-          </select>
-          <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="model" aria-label="Judge model" />
-          <input value={reasoning} onChange={(e) => setReasoning(e.target.value)} placeholder="reasoning" aria-label="Judge reasoning" />
-          <button type="button" className="btn" onClick={addAdHocJudge}>Add judge</button>
+        <ConfFields
+          catalog={catalog}
+          harnesses={harnesses}
+          harness={harness}
+          model={model}
+          reasoning={reasoning}
+          onChange={({ harness: h, model: m, reasoning: r }) => { setHarness(h); setModel(m); setReasoning(r); }}
+        />
+        <div>
+          <button type="button" className="btn" onClick={addAdHocJudge} disabled={!harness}>Add judge</button>
         </div>
       </div>
 
