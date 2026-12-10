@@ -18,7 +18,8 @@ import type {
   Favorite,
   Repo,
 } from "../types";
-import { Callout, Spinner } from "../ui";
+import { Callout, MetricChip, Spinner } from "../ui";
+import type { MetricTone } from "../ui";
 import { errText, formatTs } from "../util";
 import type { ModelOption } from "../task-page";
 import { ModelSettings } from "./Tasks";
@@ -94,6 +95,14 @@ function ConfFields({
 
 function confSummary(c: { harness: string; model: string | null; reasoning: string | null }): string {
   return [c.harness, c.model ?? "harness default", c.reasoning ?? null].filter(Boolean).join(" · ");
+}
+
+function runStatusTone(status: string): MetricTone {
+  if (status === "completed") return "ok";
+  if (status === "running" || status === "judging") return "accent";
+  if (status === "failed" || status === "interrupted" || status === "timeout" || status === "errored") return "danger";
+  if (status === "cancelled" || status === "paused_quota") return "warn";
+  return "neutral";
 }
 
 export function BenchmarksPage({ eventVersion }: { eventVersion: number }) {
@@ -211,6 +220,13 @@ export function BenchmarksPage({ eventVersion }: { eventVersion: number }) {
   };
 
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const selectSubTab = (key: BenchTab, index: number, focusTab = false) => {
+    setSubTab(key);
+    const el = tabRefs.current[index];
+    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (focusTab) el?.focus();
+  };
+
   const onTabKeyDown = (index: number, ev: KeyboardEvent<HTMLButtonElement>) => {
     let next = index;
     if (ev.key === "ArrowRight") next = (index + 1) % BENCH_TABS.length;
@@ -219,185 +235,200 @@ export function BenchmarksPage({ eventVersion }: { eventVersion: number }) {
     else if (ev.key === "End") next = BENCH_TABS.length - 1;
     else return;
     ev.preventDefault();
-    setSubTab(BENCH_TABS[next].key);
-    tabRefs.current[next]?.focus();
+    selectSubTab(BENCH_TABS[next].key, next, true);
   };
 
   if (loading) {
     return (
-      <section className="bench-page">
-        <div className="page-loading" role="status"><Spinner label="Loading benchmarks…" /></div>
-      </section>
+      <div className="page benchmarks-page">
+        <div className="page-scroll">
+          <div className="bench-page">
+            <div className="page-loading" role="status"><Spinner label="Loading benchmarks…" /></div>
+          </div>
+        </div>
+      </div>
     );
   }
 
   return (
-    <section className="bench-page">
-      <header className="bench-header">
-        <div>
-          <h1>Benchmarks</h1>
-          <p className="muted">Replay completed Corral tasks across models and harnesses with deterministic checks and a blind multi-judge ensemble.</p>
-        </div>
-        <div className="bench-suite-bar">
-          {suites.length > 0 ? (
-            <label className="field-inline">
-              <span>Suite</span>
-              <select
-                value={selectedSuiteId}
-                onChange={(e) => { setSelectedSuiteId(e.target.value); setSelectedRunId(""); }}
-              >
-                {suites.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name} ({s.task_count ?? 0} tasks)</option>
-                ))}
-              </select>
-            </label>
+    <div className="page benchmarks-page">
+      <div className="page-scroll">
+        <section className="bench-page">
+          <div className="page-toolbar bench-toolbar-top">
+            <div className="bench-title-group">
+              <h1 className="page-title">Benchmarks</h1>
+              <p className="muted bench-subtitle">Replay completed Corral tasks across models and harnesses with deterministic checks and a blind multi-judge ensemble.</p>
+            </div>
+            <div className="toolbar-actions bench-suite-bar">
+              {suites.length > 0 ? (
+                <label className="field-inline">
+                  <span>Suite</span>
+                  <select
+                    value={selectedSuiteId}
+                    onChange={(e) => { setSelectedSuiteId(e.target.value); setSelectedRunId(""); }}
+                  >
+                    {suites.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name} ({s.task_count ?? 0} tasks)</option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              <button type="button" className="btn" onClick={() => setCreatingSuite((v) => !v)}>
+                {creatingSuite ? "Cancel" : "+ New suite"}
+              </button>
+            </div>
+          </div>
+
+          {error ? <div className="inline-error" role="alert">{error}</div> : null}
+          {notice ? (
+            <Callout tone="insight" role="status" actions={<button type="button" className="btn" onClick={() => setNotice(null)}>Dismiss</button>}>
+              <p>{notice}</p>
+            </Callout>
           ) : null}
-          <button type="button" className="btn" onClick={() => setCreatingSuite((v) => !v)}>
-            {creatingSuite ? "Cancel" : "+ New suite"}
-          </button>
-        </div>
-      </header>
 
-      {error ? <div className="inline-error" role="alert">{error}</div> : null}
-      {notice ? (
-        <Callout tone="insight" role="status" actions={<button type="button" className="btn" onClick={() => setNotice(null)}>Dismiss</button>}>
-          <p>{notice}</p>
-        </Callout>
-      ) : null}
-
-      {activeSuite ? (
-        <dl className="bench-stats" aria-label="Suite summary">
-          <div><dt>Tasks</dt><dd>{tasks.length}</dd></div>
-          <div><dt>Judges</dt><dd>{activeSuite.judges.length}</dd></div>
-          <div><dt>Runs</dt><dd>{runs.length}</dd></div>
-          <div><dt>Latest run</dt><dd>{runs[0] ? <span className={`badge status-${runs[0].status}`}>{runs[0].status}</span> : "—"}</dd></div>
-          <div><dt>Repeats / task</dt><dd>{activeSuite.runs_per_task || 1}</dd></div>
-        </dl>
-      ) : null}
-
-      {creatingSuite ? (
-        <form className="card bench-new-suite" onSubmit={handleCreateSuite}>
-          <h2>New benchmark suite</h2>
-          <div className="bench-form-grid">
-            <label className="field">
-              <span>Suite name</span>
-              <input value={newSuiteName} onChange={(e) => setNewSuiteName(e.target.value)} placeholder="e.g. Core Corral (12 tasks)" required />
-            </label>
-            <label className="field">
-              <span>Description</span>
-              <input value={newSuiteDesc} onChange={(e) => setNewSuiteDesc(e.target.value)} placeholder="Optional scope or purpose" />
-            </label>
-          </div>
-          <div className="form-foot">
-            <button type="submit" className="btn btn-primary">Create suite</button>
-          </div>
-        </form>
-      ) : null}
-
-      {!activeSuite ? (
-        <div className="card bench-empty">
-          <p>No benchmark suites yet. Create a suite above or pin any completed <code>code</code> task from <strong>Tasks</strong>.</p>
-        </div>
-      ) : (
-        <>
-          <div className="bench-tablist" role="tablist" aria-label="Benchmark sections">
-            {BENCH_TABS.map((t, i) => {
-              const selected = subTab === t.key;
-              return (
-                <button
-                  key={t.key}
-                  ref={(el) => { tabRefs.current[i] = el; }}
-                  type="button"
-                  role="tab"
-                  id={`bench-tab-${t.key}`}
-                  aria-selected={selected}
-                  tabIndex={selected ? 0 : -1}
-                  className="bench-tab"
-                  onClick={() => setSubTab(t.key)}
-                  onKeyDown={(e) => onTabKeyDown(i, e)}
-                >
-                  {t.label}
-                  {t.key === "runs" && runs.length > 0 ? <span className="bench-tab-count">{runs.length}</span> : null}
-                  {t.key === "suites" ? <span className="bench-tab-count">{tasks.length}</span> : null}
-                  {t.key === "judges" ? <span className="bench-tab-count">{activeSuite.judges.length}</span> : null}
-                </button>
-              );
-            })}
-          </div>
-
-          <div
-            role="tabpanel"
-            aria-labelledby={`bench-tab-${subTab}`}
-            className="bench-tabpanel"
-          >
-            {subTab === "leaderboard" ? (
-              <LeaderboardPanel
-                suite={activeSuite}
-                runs={runs}
-                selectedRunId={selectedRunId}
-                onSelectRun={setSelectedRunId}
-                leaderboard={leaderboard}
-                onInspectAttempt={setDrillAttemptId}
+          {activeSuite ? (
+            <div className="metric-row bench-stats" aria-label="Suite summary">
+              <MetricChip label="Tasks" value={tasks.length} />
+              <MetricChip
+                label="Judges"
+                value={activeSuite.judges.length}
+                tone={activeSuite.judges.length >= 2 ? "ok" : "warn"}
               />
-            ) : null}
-
-            {subTab === "runs" ? (
-              <RunsPanel
-                suite={activeSuite}
-                tasks={tasks}
-                runs={runs}
-                favorites={favorites}
-                harnesses={harnesses}
-                catalog={catalog}
-                onRefresh={() => void loadSuiteDetails(activeSuite.id, selectedRunId)}
-                onNotify={setNotice}
-                onError={setError}
-                onInspectAttempt={setDrillAttemptId}
+              <MetricChip label="Runs" value={runs.length} />
+              <MetricChip
+                label="Latest run"
+                value={runs[0]?.status ?? "—"}
+                tone={runs[0] ? runStatusTone(runs[0].status) : "neutral"}
               />
-            ) : null}
+              <MetricChip label="Repeats / task" value={activeSuite.runs_per_task || 1} />
+            </div>
+          ) : null}
 
-            {subTab === "suites" ? (
-              <SuitesTasksPanel
-                suite={activeSuite}
-                tasks={tasks}
-                repos={repos}
-                repoSettings={repoSettings}
-                onRefresh={async () => {
-                  await loadAll();
-                  await loadSuiteDetails(activeSuite.id, selectedRunId);
-                }}
-                onNotify={setNotice}
-                onError={setError}
-              />
-            ) : null}
+          {creatingSuite ? (
+            <form className="panel-form bench-new-suite" onSubmit={handleCreateSuite}>
+              <h2 className="panel-title">New benchmark suite</h2>
+              <div className="bench-form-grid">
+                <label className="field">
+                  <span>Suite name</span>
+                  <input value={newSuiteName} onChange={(e) => setNewSuiteName(e.target.value)} placeholder="e.g. Core Corral (12 tasks)" required />
+                </label>
+                <label className="field">
+                  <span>Description</span>
+                  <input value={newSuiteDesc} onChange={(e) => setNewSuiteDesc(e.target.value)} placeholder="Optional scope or purpose" />
+                </label>
+              </div>
+              <div className="form-foot">
+                <button type="submit" className="btn btn-primary">Create suite</button>
+              </div>
+            </form>
+          ) : null}
 
-            {subTab === "judges" ? (
-              <JudgePanelView
-                suite={activeSuite}
-                favorites={favorites}
-                harnesses={harnesses}
-                catalog={catalog}
-                onSaved={async () => {
-                  await loadAll();
-                  setNotice("Judge panel saved.");
-                }}
-                onError={setError}
-              />
-            ) : null}
-          </div>
-        </>
-      )}
+          {!activeSuite ? (
+            <div className="panel-form bench-empty">
+              <p>No benchmark suites yet. Create a suite above or pin any completed <code>code</code> task from <strong>Tasks</strong>.</p>
+            </div>
+          ) : (
+            <>
+              <div className="bench-tablist" role="tablist" aria-label="Benchmark sections">
+                {BENCH_TABS.map((t, i) => {
+                  const selected = subTab === t.key;
+                  return (
+                    <button
+                      key={t.key}
+                      ref={(el) => { tabRefs.current[i] = el; }}
+                      type="button"
+                      role="tab"
+                      id={`bench-tab-${t.key}`}
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      className="bench-tab"
+                      onClick={() => selectSubTab(t.key, i)}
+                      onKeyDown={(e) => onTabKeyDown(i, e)}
+                    >
+                      {t.label}
+                      {t.key === "runs" && runs.length > 0 ? <span className="bench-tab-count">{runs.length}</span> : null}
+                      {t.key === "suites" ? <span className="bench-tab-count">{tasks.length}</span> : null}
+                      {t.key === "judges" ? <span className="bench-tab-count">{activeSuite.judges.length}</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
 
-      {drillAttemptId ? (
-        <AttemptDetailDialog
-          attemptId={drillAttemptId}
-          runs={runs}
-          tasks={tasks}
-          onClose={() => setDrillAttemptId(null)}
-          onRejudged={() => void loadSuiteDetails(selectedSuiteId, selectedRunId)}
-        />
-      ) : null}
-    </section>
+              <div
+                role="tabpanel"
+                aria-labelledby={`bench-tab-${subTab}`}
+                className="bench-tabpanel"
+              >
+                {subTab === "leaderboard" ? (
+                  <LeaderboardPanel
+                    suite={activeSuite}
+                    runs={runs}
+                    selectedRunId={selectedRunId}
+                    onSelectRun={setSelectedRunId}
+                    leaderboard={leaderboard}
+                    onInspectAttempt={setDrillAttemptId}
+                  />
+                ) : null}
+
+                {subTab === "runs" ? (
+                  <RunsPanel
+                    suite={activeSuite}
+                    tasks={tasks}
+                    runs={runs}
+                    favorites={favorites}
+                    harnesses={harnesses}
+                    catalog={catalog}
+                    onRefresh={() => void loadSuiteDetails(activeSuite.id, selectedRunId)}
+                    onNotify={setNotice}
+                    onError={setError}
+                    onInspectAttempt={setDrillAttemptId}
+                  />
+                ) : null}
+
+                {subTab === "suites" ? (
+                  <SuitesTasksPanel
+                    suite={activeSuite}
+                    tasks={tasks}
+                    repos={repos}
+                    repoSettings={repoSettings}
+                    onRefresh={async () => {
+                      await loadAll();
+                      await loadSuiteDetails(activeSuite.id, selectedRunId);
+                    }}
+                    onNotify={setNotice}
+                    onError={setError}
+                  />
+                ) : null}
+
+                {subTab === "judges" ? (
+                  <JudgePanelView
+                    suite={activeSuite}
+                    favorites={favorites}
+                    harnesses={harnesses}
+                    catalog={catalog}
+                    onSaved={async () => {
+                      await loadAll();
+                      setNotice("Judge panel saved.");
+                    }}
+                    onError={setError}
+                  />
+                ) : null}
+              </div>
+            </>
+          )}
+
+          {drillAttemptId ? (
+            <AttemptDetailDialog
+              attemptId={drillAttemptId}
+              runs={runs}
+              tasks={tasks}
+              onClose={() => setDrillAttemptId(null)}
+              onRejudged={() => void loadSuiteDetails(selectedSuiteId, selectedRunId)}
+            />
+          ) : null}
+        </section>
+      </div>
+    </div>
   );
 }
 
@@ -472,7 +503,7 @@ function LeaderboardPanel({
       </div>
 
       {!leaderboard || leaderboard.rows.length === 0 ? (
-        <div className="card bench-empty">
+        <div className="panel-form bench-empty">
           <p>No benchmark results for <strong>{suite.name}</strong> yet. Start a run in the <strong>Runs</strong> tab.</p>
         </div>
       ) : (
@@ -679,8 +710,8 @@ function RunsPanel({
 
   return (
     <div className="bench-section">
-      <form className="card bench-run-form" onSubmit={startRun}>
-        <h2>Start benchmark run</h2>
+      <form className="panel-form bench-run-form" onSubmit={startRun}>
+        <h2 className="panel-title">Start benchmark run</h2>
         {suite.judges.length === 0 ? (
           <Callout tone="warn" role="status">
             <p>No judges configured on this suite yet. Configure 2–3 judges in the <strong>Judge Panel</strong> tab so non-empty diffs are scored.</p>
@@ -788,13 +819,13 @@ function RunsPanel({
       </form>
 
       <div className="bench-runs-list">
-        <h2>Run history</h2>
+        <h2 className="panel-title">Run history</h2>
         {runs.length === 0 ? <p className="muted">No runs recorded for this suite yet.</p> : null}
         {runs.map((run) => {
           const attempts = run.attempts ?? [];
           const finishedCount = attempts.filter((a) => !["pending", "running", "judging"].includes(a.status)).length;
           return (
-            <article key={run.id} className="card bench-run-card">
+            <article key={run.id} className="panel-form bench-run-card">
               <div className="bench-run-head">
                 <div>
                   <span className={`badge status-${run.status}`}>{run.status}</span>{" "}
@@ -911,10 +942,10 @@ function SuitesTasksPanel({
 
   return (
     <div className="bench-section">
-      <div className="card">
+      <div className="panel-form">
         <div className="bench-run-head">
           <div>
-            <h2>{suite.name}</h2>
+            <h2 className="panel-title">{suite.name}</h2>
             {suite.description ? <p className="muted">{suite.description}</p> : null}
           </div>
           <button
@@ -925,7 +956,7 @@ function SuitesTasksPanel({
             Delete suite
           </button>
         </div>
-        <h3>Tasks in suite ({tasks.length})</h3>
+        <h3 className="panel-subtitle">Tasks in suite ({tasks.length})</h3>
         {tasks.length === 0 ? <p className="muted">No tasks yet. Pin a completed code task from Tasks or add a synthetic task below.</p> : null}
         <ul className="bench-task-list">
           {tasks.map((t) => (
@@ -950,8 +981,8 @@ function SuitesTasksPanel({
         </ul>
       </div>
 
-      <form className="card bench-run-form" onSubmit={addSynthetic}>
-        <h3>Add synthetic benchmark task</h3>
+      <form className="panel-form bench-run-form" onSubmit={addSynthetic}>
+        <h3 className="panel-title">Add synthetic benchmark task</h3>
         <div className="bench-form-grid">
           <label className="field">
             <span>Title</span>
@@ -983,8 +1014,8 @@ function SuitesTasksPanel({
         </div>
       </form>
 
-      <form className="card bench-run-form" onSubmit={saveRepoCheck}>
-        <h3>Default check command per repository</h3>
+      <form className="panel-form bench-run-form" onSubmit={saveRepoCheck}>
+        <h3 className="panel-title">Default check command per repository</h3>
         <div className="bench-inline-row">
           <input
             value={repoCheckRepo}
@@ -1077,9 +1108,9 @@ function JudgePanelView({
   const duplicateHarness = judgeHarnesses.some((h, i) => judgeHarnesses.indexOf(h) !== i);
 
   return (
-    <div className="card bench-section bench-judge-panel">
+    <div className="panel-form bench-section bench-judge-panel">
       <div>
-        <h2>Blind multi-judge panel ({judges.length})</h2>
+        <h2 className="panel-title">Blind multi-judge panel ({judges.length})</h2>
         <p className="muted">Configure 2–3 diverse judges (e.g. Claude + Codex + Gemini). Judges never see which candidate model/harness produced the diff.</p>
       </div>
       {judges.length < 2 ? (
@@ -1253,11 +1284,11 @@ function AttemptDetailDialog({
         {attempt ? (
           <>
             <section>
-              <h2>Judgments ({judgments.length})</h2>
+              <h2 className="panel-title">Judgments ({judgments.length})</h2>
               {judgments.length === 0 ? <p className="muted">No judgments recorded.</p> : null}
               <div className="bench-judgments-list">
                 {judgments.map((j) => (
-                  <article key={j.id} className="card bench-judgment-card">
+                  <article key={j.id} className="panel-form bench-judgment-card">
                     <div className="bench-run-head">
                       <strong>{j.judge_label}</strong>
                       {j.status === "ok" ? (
@@ -1280,7 +1311,7 @@ function AttemptDetailDialog({
             </section>
 
             <section>
-              <h2>Deterministic check ({attempt.check_status.toUpperCase()})</h2>
+              <h2 className="panel-title">Deterministic check ({attempt.check_status.toUpperCase()})</h2>
               {attempt.check_output ? (
                 <pre className="bench-pre">{attempt.check_output}</pre>
               ) : (
@@ -1289,7 +1320,7 @@ function AttemptDetailDialog({
             </section>
 
             <section>
-              <h2>Candidate diff</h2>
+              <h2 className="panel-title">Candidate diff</h2>
               {attempt.candidate_diff ? (
                 <pre className="bench-pre">{attempt.candidate_diff}</pre>
               ) : (
