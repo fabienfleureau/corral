@@ -821,6 +821,12 @@ button {
   background: var(--accent-soft);
 }
 
+/* The collapsed pill keeps its own background on the active tile, so the
+   dark ink for that tile would sit on a dark pill. Keep the light accent ink. */
+.sidebar-collapsed .nav-active .nav-count {
+  color: var(--accent-ink);
+}
+
 .sidebar-collapsed .nav-count-zero {
   display: none;
 }
