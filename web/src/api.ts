@@ -417,6 +417,78 @@ export const api = {
   getConfig: (): Promise<Config> => get<Config>("/api/config"),
   putConfig: (input: { jira?: JiraConfigInput; favorites?: import("./types").Favorite[]; reviewers?: import("./types").Reviewer[]; models?: ModelCatalog }): Promise<{ ok: boolean }> =>
     put<{ ok: boolean }>("/api/config", input),
+
+  // Benchmarks (ADR 0041)
+  listBenchmarkSuites: (): Promise<import("./types").BenchmarkSuite[]> =>
+    get<import("./types").BenchmarkSuite[]>("/api/benchmarks/suites"),
+  createBenchmarkSuite: (input: {
+    name: string;
+    description?: string;
+    judges?: import("./types").BenchmarkJudgeConf[];
+    default_timeout_ms?: number;
+    default_concurrency?: number;
+    runs_per_task?: number;
+  }): Promise<import("./types").BenchmarkSuite> =>
+    post<import("./types").BenchmarkSuite>("/api/benchmarks/suites", input),
+  patchBenchmarkSuite: (id: string, input: Partial<import("./types").BenchmarkSuite>): Promise<import("./types").BenchmarkSuite> =>
+    patch<import("./types").BenchmarkSuite>(`/api/benchmarks/suites/${id}`, input),
+  deleteBenchmarkSuite: (id: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>(`/api/benchmarks/suites/${id}`, "DELETE"),
+  listBenchmarkTasks: (suiteId: string): Promise<import("./types").BenchmarkTask[]> =>
+    get<import("./types").BenchmarkTask[]>(`/api/benchmarks/suites/${suiteId}/tasks`),
+  createBenchmarkTask: (suiteId: string, input: {
+    title: string;
+    prompt: string;
+    repo_path: string;
+    base_sha: string;
+    reference_diff?: string;
+    pr_url?: string | null;
+    check_command?: string | null;
+    judge_notes?: string;
+  }): Promise<import("./types").BenchmarkTask> =>
+    post<import("./types").BenchmarkTask>(`/api/benchmarks/suites/${suiteId}/tasks`, input),
+  pinTaskToBenchmark: (suiteId: string, input: {
+    task_id: string;
+    title?: string;
+    base_sha?: string;
+    reference_diff?: string;
+    check_command?: string | null;
+    judge_notes?: string;
+  }): Promise<import("./types").BenchmarkTask> =>
+    post<import("./types").BenchmarkTask>(`/api/benchmarks/suites/${suiteId}/pin-task`, input),
+  patchBenchmarkTask: (id: string, input: Partial<import("./types").BenchmarkTask>): Promise<import("./types").BenchmarkTask> =>
+    patch<import("./types").BenchmarkTask>(`/api/benchmarks/tasks/${id}`, input),
+  deleteBenchmarkTask: (id: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>(`/api/benchmarks/tasks/${id}`, "DELETE"),
+  listBenchmarkRepoSettings: (): Promise<import("./types").BenchmarkRepoSetting[]> =>
+    get<import("./types").BenchmarkRepoSetting[]>("/api/benchmarks/repo-settings"),
+  setBenchmarkRepoSetting: (repo_path: string, check_command: string): Promise<import("./types").BenchmarkRepoSetting> =>
+    put<import("./types").BenchmarkRepoSetting>("/api/benchmarks/repo-settings", { repo_path, check_command }),
+  listBenchmarkRuns: (suiteId?: string): Promise<import("./types").BenchmarkRun[]> =>
+    get<import("./types").BenchmarkRun[]>(`/api/benchmarks/runs${suiteId ? `?suite_id=${encodeURIComponent(suiteId)}` : ""}`),
+  startBenchmarkRun: (input: {
+    suite_id: string;
+    candidates: import("./types").BenchmarkCandidateConf[];
+    task_ids?: string[];
+    runs_per_task?: number;
+    timeout_ms?: number;
+    concurrency?: number;
+    include_reviewer?: boolean;
+    pause_on_quota?: boolean;
+  }): Promise<import("./types").BenchmarkRun> =>
+    post<import("./types").BenchmarkRun>("/api/benchmarks/runs", input),
+  getBenchmarkRun: (id: string): Promise<import("./types").BenchmarkRun> =>
+    get<import("./types").BenchmarkRun>(`/api/benchmarks/runs/${id}`),
+  cancelBenchmarkRun: (id: string): Promise<import("./types").BenchmarkRun> =>
+    post<import("./types").BenchmarkRun>(`/api/benchmarks/runs/${id}/cancel`),
+  resumeBenchmarkRun: (id: string): Promise<import("./types").BenchmarkRun> =>
+    post<import("./types").BenchmarkRun>(`/api/benchmarks/runs/${id}/resume`),
+  rejudgeBenchmarkRun: (id: string, input: { attempt_id?: string; use_suite_judges?: boolean } = {}): Promise<import("./types").BenchmarkRun> =>
+    post<import("./types").BenchmarkRun>(`/api/benchmarks/runs/${id}/rejudge`, input),
+  deleteBenchmarkRun: (id: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>(`/api/benchmarks/runs/${id}`, "DELETE"),
+  getBenchmarkLeaderboard: (suiteId: string, runId?: string | null): Promise<import("./types").BenchmarkLeaderboard> =>
+    get<import("./types").BenchmarkLeaderboard>(`/api/benchmarks/suites/${suiteId}/leaderboard${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`),
 };
 
 // ---- SSE live updates ----
@@ -428,7 +500,8 @@ export type ServerEvent =
   | { type: "epic.updated" }
   | { type: "epic.deleted"; id: string }
   | { type: "pulls.updated" }
-  | { type: "session.updated"; address: string; status: string | null };
+  | { type: "session.updated"; address: string; status: string | null }
+  | { type: "benchmark.updated" };
 
 /** Subscribe to /api/events. Returns an unsubscribe function. */
 export function subscribeEvents(onEvent: (event: ServerEvent) => void): () => void {
@@ -465,10 +538,12 @@ export function subscribeEvents(onEvent: (event: ServerEvent) => void): () => vo
     const s = parse(ev) as { address?: string; status?: string | null } | null;
     if (s?.address) onEvent({ type: "session.updated", address: s.address, status: s.status ?? null });
   };
+  const onBenchmarkUpdated = () => onEvent({ type: "benchmark.updated" });
 
   source.addEventListener("item.created", onItemCreated);
   source.addEventListener("pulls.updated", onPullsUpdated);
   source.addEventListener("session.updated", onSessionUpdated);
+  source.addEventListener("benchmark.updated", onBenchmarkUpdated);
   source.addEventListener("item.updated", onItemUpdated);
   source.addEventListener("task.updated", onTaskUpdated);
   source.addEventListener("epic.updated", onEpicUpdated);
@@ -482,6 +557,7 @@ export function subscribeEvents(onEvent: (event: ServerEvent) => void): () => vo
     source.removeEventListener("epic.deleted", onEpicDeleted);
     source.removeEventListener("pulls.updated", onPullsUpdated);
     source.removeEventListener("session.updated", onSessionUpdated);
+    source.removeEventListener("benchmark.updated", onBenchmarkUpdated);
     source.close();
   };
 }

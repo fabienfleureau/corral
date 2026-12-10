@@ -22,6 +22,7 @@ import { SkillsAnalysis } from "./skills-analysis.ts";
 import { skillsEvidenceSource } from "./skills-evidence.ts";
 import { llmComplete } from "./llm.ts";
 import { withDeadline } from "./deadline.ts";
+import { BenchmarkRunner } from "./benchmark.ts";
 
 const cfg = loadConfig();
 const db = new Db(join(cfg.dataDir, "corral.db"));
@@ -72,6 +73,8 @@ const skills = new SkillsAnalysis(db, hub, (prompt) => llmComplete(cfg, prompt, 
 const engineeringSkills = new ImprovementAnalysis(db, hub, (prompt) => llmComplete(cfg, prompt), { agent: analysisAgent, mode: "engineering-skills" });
 const sessionFacts = new SessionFacts(backend);
 const sessionCleanup = new SessionCleanupRunner(db, backend, { hub, config: cfg.sessionCleanup });
+const benchmarks = new BenchmarkRunner(db, backend, hub, cfg, { usage });
+benchmarks.markInterruptedOnBoot();
 const kpis = new KpiMonitor(db, backend, { favorites: () => cfg.favorites ?? [], repos: () => db.listRepos() });
 const epicAgents = new EpicAgentRunner(db, backend, {
   favorites: () => cfg.favorites ?? [],
@@ -85,7 +88,7 @@ const epicAgents = new EpicAgentRunner(db, backend, {
   },
   onItem: (item, created) => hub.broadcast(created ? "item.created" : "item.updated", item),
 });
-const state: AppState = { kpis, epicAgents, db, cfg, backend, capture, jira, hub, usage, goQuota, googleQuota, improvement, skills, engineeringSkills, sessionFacts, sessionCleanup };
+const state: AppState = { kpis, epicAgents, db, cfg, backend, capture, jira, hub, usage, goQuota, googleQuota, improvement, skills, engineeringSkills, sessionFacts, sessionCleanup, benchmarks };
 const tickKpis = () => void kpis.tick().catch((err) => console.error("corral: KPI poll failed", err));
 setTimeout(tickKpis, 5_000);
 setInterval(tickKpis, 30_000);

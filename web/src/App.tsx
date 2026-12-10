@@ -32,8 +32,9 @@ const UsagePage = lazy(() => import("./pages/Usage").then((m) => ({ default: m.U
 const ProgressPage = lazy(() => import("./pages/Progress").then((m) => ({ default: m.ProgressPage })));
 const KpisPage = lazy(() => import("./pages/Kpis").then((m) => ({ default: m.KpisPage })));
 const ImprovePage = lazy(() => import("./pages/Improve").then((m) => ({ default: m.ImprovePage })));
+const BenchmarksPage = lazy(() => import("./pages/Benchmarks").then((m) => ({ default: m.BenchmarksPage })));
 
-type Tab = "progress" | "inbox" | "tasks" | "epics" | "pulls" | "sessions" | "usage" | "improve" | "kpis" | "settings" | "errors";
+type Tab = "progress" | "inbox" | "tasks" | "epics" | "pulls" | "sessions" | "usage" | "improve" | "benchmarks" | "kpis" | "settings" | "errors";
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "inbox", label: "Inbox" },
@@ -44,6 +45,7 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "sessions", label: "Sessions" },
   { key: "usage", label: "Usage" },
   { key: "improve", label: "Improve" },
+  { key: "benchmarks", label: "Benchmarks" },
   { key: "kpis", label: "KPI" },
   { key: "settings", label: "Settings" },
   { key: "errors", label: "Errors" },
@@ -262,7 +264,7 @@ export function App() {
         <nav className="nav" aria-label="Primary">
           {TABS.map((t) => {
             const count = counts[t.key as keyof Counts];
-            const hasCount = t.key !== "progress" && t.key !== "settings" && t.key !== "usage" && t.key !== "improve";
+            const hasCount = t.key !== "progress" && t.key !== "settings" && t.key !== "usage" && t.key !== "improve" && t.key !== "benchmarks";
             const countClass = `nav-count ${t.key !== "sessions" && count > 0 ? "nav-count-hot" : ""} ${count > 0 ? "" : "nav-count-zero"}`;
             return t.key === "sessions" && omnigentUrl ? (
               <a key={t.key} className="nav-item" href={omnigentUrl} target="_blank" rel="noreferrer" aria-label="Sessions (opens Omnigent in a new tab)" title="Open Omnigent in a new tab">
@@ -329,6 +331,7 @@ export function App() {
             {tab === "usage" ? <UsagePage /> : null}
             {tab === "kpis" ? <KpisPage /> : null}
             {tab === "improve" ? <ImprovePage /> : null}
+            {tab === "benchmarks" ? <BenchmarksPage eventVersion={eventVersion} /> : null}
             {tab === "settings" ? <SettingsPage /> : null}
             {tab === "errors" ? <section><h1>Error center</h1><p className="muted">Current background synchronization errors. Errors clear after a successful refresh.</p>{errors.length === 0 ? <p>No current errors.</p> : errors.map((error) => <div className="inline-error" key={error.source}><strong>{error.source}</strong><p>{error.message}</p><small>{new Date(error.updated_ms).toLocaleString()}</small></div>)}</section> : null}
           </Suspense>

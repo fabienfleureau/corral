@@ -62,6 +62,10 @@ import { reviewQuestionClosed, reviewReplied } from "./review-outcome.ts";
 import { findRepeatOf, findRetryOf, RETRY_WINDOW_MS } from "./repeat.ts";
 import { defaultMergeTitle, mergePrompt, mergeSources, mergedIntoMessage, MergeError } from "./task-merge.ts";
 import { forkTask, ForkError, tangentTask } from "./task-fork.ts";
+import { BenchmarkRunner } from "./benchmark.ts";
+import { leaderboardToMarkdown } from "./benchmark-scoring.ts";
+import { snapshotTaskForBenchmark } from "./benchmark-snapshot.ts";
+import type { BenchmarkCandidateConf, BenchmarkJudgeConf, BenchmarkTask } from "./types.ts";
 
 /** The skills prompt carries more evidence than a summary: allow a longer assistant call. */
 export const SKILLS_ANALYSIS_TIMEOUT_MS = 300_000;
@@ -118,6 +122,7 @@ export interface AppState {
   sessionFacts?: SessionFacts;
   sessionCleanup?: SessionCleanupRunner;
   prAdditions?: PrAdditionsCache;
+  benchmarks?: BenchmarkRunner;
   /** Names untitled tasks (see titleCompleter); null disables it. */
   titleAssistant?: TitleCompleter | null;
 }
@@ -2192,6 +2197,272 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     if (b.reviewers !== undefined) state.cfg.reviewers = b.reviewers as Reviewer[];
     if (b.models !== undefined) state.cfg.models = b.models as import("./model-catalog.ts").ModelCatalog;
     json(res, 200, { ok: true });
+  });
+
+  // ---- benchmarks (ADR 0041) ----
+  const getBenchmarks = () =>
+    (state.benchmarks ??= new BenchmarkRunner(state.db, state.backend, state.hub, state.cfg, { usage: state.usage }));
+
+  on("GET", "/api/benchmarks/suites", (_req, res) => {
+    const suites = state.db.listBenchmarkSuites().map((s) => ({
+      ...s,
+      task_count: state.db.listBenchmarkTasks(s.id).length,
+      run_count: state.db.listBenchmarkRuns(s.id).length,
+    }));
+    json(res, 200, suites);
+  });
+
+  on("POST", "/api/benchmarks/suites", (_req, res, { body }) => {
+    const b = (body ?? {}) as {
+      name?: string;
+      description?: string;
+      judges?: BenchmarkJudgeConf[];
+      default_timeout_ms?: number;
+      default_concurrency?: number;
+      runs_per_task?: number;
+    };
+    const name = typeof b.name === "string" ? b.name.trim() : "";
+    if (!name) return json(res, 400, { error: "Suite name is required" });
+    const now = Date.now();
+    const suite = state.db.insertBenchmarkSuite({
+      id: randomUUID(),
+      name,
+      description: typeof b.description === "string" ? b.description.trim() : "",
+      judges: Array.isArray(b.judges) ? b.judges : [],
+      default_timeout_ms: typeof b.default_timeout_ms === "number" && b.default_timeout_ms >= 10_000 ? b.default_timeout_ms : 900_000,
+      default_concurrency: typeof b.default_concurrency === "number" && b.default_concurrency >= 1 ? Math.min(4, Math.floor(b.default_concurrency)) : 2,
+      runs_per_task: typeof b.runs_per_task === "number" && b.runs_per_task >= 1 ? Math.min(10, Math.floor(b.runs_per_task)) : 1,
+      created_ms: now,
+      updated_ms: now,
+    });
+    json(res, 201, suite);
+  });
+
+  on("PATCH", "/api/benchmarks/suites/:id", (_req, res, { body, params }) => {
+    const b = (body ?? {}) as {
+      name?: string;
+      description?: string;
+      judges?: BenchmarkJudgeConf[];
+      default_timeout_ms?: number;
+      default_concurrency?: number;
+      runs_per_task?: number;
+    };
+    const updated = state.db.updateBenchmarkSuite(params.id, {
+      name: typeof b.name === "string" ? b.name.trim() : undefined,
+      description: typeof b.description === "string" ? b.description.trim() : undefined,
+      judges: Array.isArray(b.judges) ? b.judges : undefined,
+      default_timeout_ms: typeof b.default_timeout_ms === "number" ? Math.max(10_000, b.default_timeout_ms) : undefined,
+      default_concurrency: typeof b.default_concurrency === "number" ? Math.max(1, Math.min(4, Math.floor(b.default_concurrency))) : undefined,
+      runs_per_task: typeof b.runs_per_task === "number" ? Math.max(1, Math.min(10, Math.floor(b.runs_per_task))) : undefined,
+    });
+    if (!updated) return json(res, 404, { error: "Suite not found" });
+    json(res, 200, updated);
+  });
+
+  on("DELETE", "/api/benchmarks/suites/:id", (_req, res, { params }) => {
+    const ok = state.db.deleteBenchmarkSuite(params.id);
+    if (!ok) return json(res, 404, { error: "Suite not found" });
+    json(res, 200, { ok: true });
+  });
+
+  on("GET", "/api/benchmarks/suites/:id/tasks", (_req, res, { params }) => {
+    if (!state.db.getBenchmarkSuite(params.id)) return json(res, 404, { error: "Suite not found" });
+    json(res, 200, state.db.listBenchmarkTasks(params.id));
+  });
+
+  on("POST", "/api/benchmarks/suites/:id/tasks", (_req, res, { body, params }) => {
+    if (!state.db.getBenchmarkSuite(params.id)) return json(res, 404, { error: "Suite not found" });
+    const b = (body ?? {}) as {
+      title?: string;
+      prompt?: string;
+      repo_path?: string;
+      base_sha?: string;
+      reference_diff?: string;
+      pr_url?: string | null;
+      check_command?: string | null;
+      judge_notes?: string;
+    };
+    const title = typeof b.title === "string" ? b.title.trim() : "";
+    const prompt = typeof b.prompt === "string" ? b.prompt.trim() : "";
+    const repo_path = typeof b.repo_path === "string" ? b.repo_path.trim() : "";
+    const base_sha = typeof b.base_sha === "string" ? b.base_sha.trim() : "";
+    if (!title || !prompt || !repo_path || !base_sha) {
+      return json(res, 400, { error: "title, prompt, repo_path, and base_sha are required" });
+    }
+    const now = Date.now();
+    const task: BenchmarkTask = {
+      id: randomUUID(),
+      suite_id: params.id,
+      source_task_id: null,
+      title,
+      prompt,
+      repo_path,
+      base_sha,
+      reference_diff: typeof b.reference_diff === "string" ? b.reference_diff : "",
+      pr_url: typeof b.pr_url === "string" && b.pr_url.trim() ? b.pr_url.trim() : null,
+      check_command: typeof b.check_command === "string" && b.check_command.trim() ? b.check_command.trim() : null,
+      judge_notes: typeof b.judge_notes === "string" ? b.judge_notes.trim() : "",
+      attachments: [],
+      created_ms: now,
+      updated_ms: now,
+    };
+    json(res, 201, state.db.insertBenchmarkTask(task));
+  });
+
+  on("POST", "/api/benchmarks/suites/:id/pin-task", (_req, res, { body, params }) => {
+    const b = (body ?? {}) as {
+      task_id?: string;
+      title?: string;
+      base_sha?: string;
+      reference_diff?: string;
+      check_command?: string | null;
+      judge_notes?: string;
+    };
+    if (!b.task_id) return json(res, 400, { error: "task_id is required" });
+    try {
+      const snapshot = snapshotTaskForBenchmark(state.db, params.id, b.task_id, {
+        title: b.title,
+        base_sha: b.base_sha,
+        reference_diff: b.reference_diff,
+        check_command: b.check_command,
+        judge_notes: b.judge_notes,
+      });
+      json(res, 201, state.db.insertBenchmarkTask(snapshot));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      json(res, msg.includes("not found") ? 404 : 400, { error: msg });
+    }
+  });
+
+  on("PATCH", "/api/benchmarks/tasks/:id", (_req, res, { body, params }) => {
+    const b = (body ?? {}) as Partial<Pick<BenchmarkTask, "title" | "prompt" | "repo_path" | "base_sha" | "reference_diff" | "check_command" | "judge_notes">>;
+    const updated = state.db.updateBenchmarkTask(params.id, {
+      title: typeof b.title === "string" ? b.title.trim() : undefined,
+      prompt: typeof b.prompt === "string" ? b.prompt.trim() : undefined,
+      repo_path: typeof b.repo_path === "string" ? b.repo_path.trim() : undefined,
+      base_sha: typeof b.base_sha === "string" ? b.base_sha.trim() : undefined,
+      reference_diff: typeof b.reference_diff === "string" ? b.reference_diff : undefined,
+      check_command: b.check_command === null ? null : typeof b.check_command === "string" ? (b.check_command.trim() || null) : undefined,
+      judge_notes: typeof b.judge_notes === "string" ? b.judge_notes.trim() : undefined,
+    });
+    if (!updated) return json(res, 404, { error: "Benchmark task not found" });
+    json(res, 200, updated);
+  });
+
+  on("DELETE", "/api/benchmarks/tasks/:id", (_req, res, { params }) => {
+    const ok = state.db.deleteBenchmarkTask(params.id);
+    if (!ok) return json(res, 404, { error: "Benchmark task not found" });
+    json(res, 200, { ok: true });
+  });
+
+  on("GET", "/api/benchmarks/repo-settings", (_req, res) => {
+    json(res, 200, state.db.listBenchmarkRepoSettings());
+  });
+
+  on("PUT", "/api/benchmarks/repo-settings", (_req, res, { body }) => {
+    const b = (body ?? {}) as { repo_path?: string; check_command?: string };
+    const repoPath = typeof b.repo_path === "string" ? b.repo_path.trim() : "";
+    if (!repoPath) return json(res, 400, { error: "repo_path is required" });
+    const checkCommand = typeof b.check_command === "string" ? b.check_command.trim() : "";
+    json(res, 200, state.db.setBenchmarkRepoSetting(repoPath, checkCommand));
+  });
+
+  on("GET", "/api/benchmarks/runs", (_req, res, { url }) => {
+    const suiteId = url.searchParams.get("suite_id") ?? undefined;
+    const runs = state.db.listBenchmarkRuns(suiteId).map((r) => ({
+      ...r,
+      attempts: state.db.listBenchmarkAttempts(r.id),
+    }));
+    json(res, 200, runs);
+  });
+
+  on("POST", "/api/benchmarks/runs", async (_req, res, { body }) => {
+    const b = (body ?? {}) as {
+      suite_id?: string;
+      candidates?: BenchmarkCandidateConf[];
+      task_ids?: string[];
+      runs_per_task?: number;
+      timeout_ms?: number;
+      concurrency?: number;
+      include_reviewer?: boolean;
+      pause_on_quota?: boolean;
+    };
+    if (!b.suite_id) return json(res, 400, { error: "suite_id is required" });
+    try {
+      const run = await getBenchmarks().startRun(b.suite_id, {
+        candidates: Array.isArray(b.candidates) ? b.candidates : [],
+        task_ids: Array.isArray(b.task_ids) ? b.task_ids : undefined,
+        runs_per_task: b.runs_per_task,
+        timeout_ms: b.timeout_ms,
+        concurrency: b.concurrency,
+        include_reviewer: b.include_reviewer,
+        pause_on_quota: b.pause_on_quota,
+      });
+      json(res, 201, run);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      json(res, msg.includes("not found") ? 404 : 400, { error: msg });
+    }
+  });
+
+  on("GET", "/api/benchmarks/runs/:id", (_req, res, { params }) => {
+    const run = state.db.getBenchmarkRun(params.id);
+    if (!run) return json(res, 404, { error: "Benchmark run not found" });
+    const attempts = state.db.listBenchmarkAttempts(run.id);
+    const judgments = state.db.listBenchmarkJudgmentsForRun(run.id);
+    json(res, 200, { ...run, attempts, judgments });
+  });
+
+  on("POST", "/api/benchmarks/runs/:id/cancel", (_req, res, { params }) => {
+    try {
+      json(res, 200, getBenchmarks().cancelRun(params.id));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      json(res, msg.includes("not found") ? 404 : 400, { error: msg });
+    }
+  });
+
+  on("POST", "/api/benchmarks/runs/:id/resume", async (_req, res, { params }) => {
+    try {
+      json(res, 200, await getBenchmarks().resumeRun(params.id));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      json(res, msg.includes("not found") ? 404 : 400, { error: msg });
+    }
+  });
+
+  on("POST", "/api/benchmarks/runs/:id/rejudge", async (_req, res, { body, params }) => {
+    const b = (body ?? {}) as { attempt_id?: string; use_suite_judges?: boolean };
+    try {
+      json(
+        res,
+        200,
+        await getBenchmarks().rejudgeRun(params.id, {
+          attemptId: b.attempt_id,
+          useSuiteJudges: b.use_suite_judges,
+        }),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      json(res, msg.includes("not found") ? 404 : 400, { error: msg });
+    }
+  });
+
+  on("DELETE", "/api/benchmarks/runs/:id", (_req, res, { params }) => {
+    const ok = state.db.deleteBenchmarkRun(params.id);
+    if (!ok) return json(res, 404, { error: "Benchmark run not found" });
+    json(res, 200, { ok: true });
+  });
+
+  on("GET", "/api/benchmarks/suites/:id/leaderboard", (_req, res, { params, url }) => {
+    const runId = url.searchParams.get("run_id") ?? null;
+    try {
+      const board = getBenchmarks().leaderboard(params.id, runId);
+      json(res, 200, { ...board, markdown: leaderboardToMarkdown(board) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      json(res, msg.includes("not found") ? 404 : 400, { error: msg });
+    }
   });
 
   // ---- SSE ----

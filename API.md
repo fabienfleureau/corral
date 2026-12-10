@@ -254,3 +254,25 @@ Returns local progression: `xp`, `level`, `levelXp`, `nextLevelXp`, `tasks`, and
 - `GET /api/sessions?state=live|all` → `SessionInfo[]` — worker sessions the backend reports, enriched with linked Corral task titles and optional `todos?: WorkerTodo[]` when the session reports native Plan/TODO items. `state=live` (the default) is the running set; `state=all` also asks the backend for the sessions it archived, so finished ones stay reachable (`state` is `finished` for those, and the link to the Corral task of an old session comes from the tracked terminals). 400 for any other `state`, 504 when the backend does not answer — an unreachable backend is reported, never an empty list that reads as "no sessions yet".
 - `GET /api/sessions/cleanup` → `SessionCleanupStatus` — current `sessionCleanup` schedule configuration (`enabled`, `intervalMinutes`, `graceMinutes`, `staleDispatchedHours`), `running` flag, latest `SessionCleanupReport` (`lastRun`), and up to 20 recent run reports (`history`).
 - `POST /api/sessions/cleanup` `{dryRun?}` → `SessionCleanupReport` — runs an on-demand diagnosis and cleanup pass over live worker sessions (single-flight). When `dryRun: true`, classifies Corral-owned orphans (`terminal_task`, `superseded_task`, `missing_task`, `finished_kpi`, `finished_epic_agent`, `orphaned_child`, `unlinked_corral`) and stale `dispatched` warnings (`stale_dispatched`) without archiving, killing, or cleaning worktrees. External sessions without Corral ownership are ignored.
+
+### Benchmarks (ADR 0041)
+
+- `GET /api/benchmarks/suites` → `BenchmarkSuite[]` (with `task_count`, `run_count`).
+- `POST /api/benchmarks/suites` `{name, description?, judges?, default_timeout_ms?, default_concurrency?, runs_per_task?}` → `201 BenchmarkSuite`.
+- `PATCH /api/benchmarks/suites/:id` → `BenchmarkSuite`.
+- `DELETE /api/benchmarks/suites/:id` → `{ok: true}`.
+- `GET /api/benchmarks/suites/:id/tasks` → `BenchmarkTask[]`.
+- `POST /api/benchmarks/suites/:id/tasks` `{title, prompt, repo_path, base_sha, reference_diff?, pr_url?, check_command?, judge_notes?}` → `201 BenchmarkTask` (custom synthetic task).
+- `POST /api/benchmarks/suites/:id/pin-task` `{task_id, title?, base_sha?, reference_diff?, check_command?, judge_notes?}` → `201 BenchmarkTask` (snapshots a Corral task's prompt, attachments, base commit SHA, and reference PR diff).
+- `PATCH /api/benchmarks/tasks/:id` → `BenchmarkTask`.
+- `DELETE /api/benchmarks/tasks/:id` → `{ok: true}`.
+- `GET /api/benchmarks/repo-settings` → `BenchmarkRepoSetting[]`.
+- `PUT /api/benchmarks/repo-settings` `{repo_path, check_command}` → `BenchmarkRepoSetting`.
+- `GET /api/benchmarks/runs?suite_id=...` → `BenchmarkRun[]` (with `attempts`).
+- `POST /api/benchmarks/runs` `{suite_id, candidates, task_ids?, runs_per_task?, timeout_ms?, concurrency?, include_reviewer?, pause_on_quota?}` → `201 BenchmarkRun`.
+- `GET /api/benchmarks/runs/:id` → `BenchmarkRun` (with `attempts`, `judgments`).
+- `POST /api/benchmarks/runs/:id/cancel` → `BenchmarkRun`.
+- `POST /api/benchmarks/runs/:id/resume` → `BenchmarkRun`.
+- `POST /api/benchmarks/runs/:id/rejudge` `{attempt_id?, use_suite_judges?}` → `BenchmarkRun`.
+- `DELETE /api/benchmarks/runs/:id` → `{ok: true}`.
+- `GET /api/benchmarks/suites/:id/leaderboard?run_id=...` → `BenchmarkLeaderboard & { markdown: string }`.
