@@ -110,6 +110,21 @@ test("cleanup a finished task keeps its branch record and reports the removal", 
   } finally { db.close(); }
 });
 
+test("a backend that can release a worktree keeps the session readable", async () => {
+  const db = new Db(":memory:");
+  try {
+    db.insertTask(makeTask());
+    const { backend, cleaned } = fakeBackend();
+    const released: string[] = [];
+    backend.releaseWorktree = async (address) => { released.push(address); };
+    assert.equal(await cleanupFinishedTask(db, backend, "task-1", { reason: "done-report" }), true);
+    // The digest that points at this session still opens: nothing was deleted.
+    assert.deepEqual(released, ["s1"]);
+    assert.deepEqual(cleaned, []);
+    assert.equal(db.getTask("task-1")?.worktree_path, null);
+  } finally { db.close(); }
+});
+
 test("an open PR keeps its worktree until the item closes", async () => {
   const db = new Db(":memory:");
   try {
@@ -318,7 +333,7 @@ test("repeated identical cleanup failures only log one history event", async () 
   } finally { db.close(); }
 });
 
-test("OmnigentBackend.cleanup treats 404 as already removed, falls back on non-404, and throws on 500", async () => {
+test("OmnigentBackend.cleanup deletes the session, treats 404 as already removed, falls back on non-404, and throws on 500", async () => {
   const calls: string[] = [];
   let mode: "404" | "fallback-ok" | "500" = "404";
   const server = createServer((req, res) => {
@@ -344,11 +359,8 @@ test("OmnigentBackend.cleanup treats 404 as already removed, falls back on non-4
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
   const backend = new OmnigentBackend({ baseUrl: `http://127.0.0.1:${port}`, token: "", hostId: "", agents: {} });
-  const db = new Db(":memory:");
   try {
-    db.insertTask(makeTask());
-    assert.equal(await cleanupFinishedTask(db, backend, "task-1"), true);
-    assert.equal(db.getTask("task-1")?.worktree_path, null);
+    await backend.cleanup("s1");
     assert.deepEqual(calls, ["DELETE /v1/sessions/s1?delete_branch=true"]);
 
     calls.length = 0;
@@ -366,6 +378,115 @@ test("OmnigentBackend.cleanup treats 404 as already removed, falls back on non-4
       "DELETE /v1/sessions/s3?delete_branch=true",
       "DELETE /v1/sessions/s3",
     ]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+/** A stub omnigent that records PATCH bodies and answers a session lookup. */
+async function patchStub(answer: (body: Record<string, unknown>) => number) {
+  const patches: Record<string, unknown>[] = [];
+  const deletes: string[] = [];
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      if (req.method === "PATCH") {
+        const body = JSON.parse(raw || "{}") as Record<string, unknown>;
+        patches.push(body);
+        const status = answer(body);
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(status === 200 ? { id: "s1" } : { error: "refused" }));
+        return;
+      }
+      if (req.method === "DELETE") {
+        deletes.push(req.url ?? "");
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      // The project lookup before a PATCH: no session row, so no project.
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { code: "not_found", message: "Session not found" } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const backend = new OmnigentBackend({ baseUrl: `http://127.0.0.1:${port}`, token: "", hostId: "", agents: {} });
+  return {
+    backend,
+    patches,
+    deletes,
+    close: async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+test("OmnigentBackend.releaseWorktree archives the session and removes its worktree, keeping the transcript", async () => {
+  const stub = await patchStub(() => 200);
+  try {
+    await stub.backend.releaseWorktree("s1");
+    assert.deepEqual(stub.patches, [{ archived: true, delete_worktree: true }]);
+    // Nothing deleted the session: its digest link keeps working.
+    assert.deepEqual(stub.deletes, []);
+  } finally { await stub.close(); }
+});
+
+test("an omnigent that cannot remove a worktree on archive keeps the session and reports the failure", async () => {
+  let patched = 0;
+  const stub = await patchStub((body) => {
+    // FastAPI refuses an unknown field before it applies anything.
+    if (body.delete_worktree) return 422;
+    patched += 1;
+    return 200;
+  });
+  try {
+    await assert.rejects(() => stub.backend.releaseWorktree("s1"), /cannot remove a worktree/);
+    assert.equal(patched, 1, "the session is still archived");
+    assert.deepEqual(stub.patches, [
+      { archived: true, delete_worktree: true },
+      { archived: true },
+    ]);
+    assert.deepEqual(stub.deletes, []);
+  } finally { await stub.close(); }
+});
+
+test("the open-session route reports a session the backend no longer has", async () => {
+  const db = new Db(":memory:");
+  const { backend } = fakeBackend();
+  backend.inspectUrl = (address) => `http://omnigent.local/c/${address}`;
+  const server = await serve(db, backend, { broadcast() {} });
+  try {
+    const gone = await (await post(server, "/api/terminals/s1/open")).json() as { url?: string; gone?: boolean };
+    assert.deepEqual(gone, { ok: true, opened: false, gone: true });
+
+    backend.get = async (address) => ({
+      address, state: "finished", status: "done", name: null, harness: "claude", model: null,
+      reasoning: null, task_id: null, blocked_kind: null, turn: 0, cwd: "/tmp/repo",
+      created_ms: 0, exit_code: 0, parent: null,
+    });
+    const live = await (await post(server, "/api/terminals/s1/open")).json() as { url?: string };
+    assert.equal(live.url, "http://omnigent.local/c/s1");
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});
+
+test("a backend that cannot report a session keeps the link", async () => {
+  const db = new Db(":memory:");
+  const { backend } = fakeBackend();
+  delete (backend as { get?: unknown }).get;
+  backend.inspectUrl = (address) => `http://omnigent.local/c/${address}`;
+  const server = await serve(db, backend, { broadcast() {} });
+  try {
+    const res = await (await post(server, "/api/terminals/s1/open")).json() as { url?: string; gone?: boolean };
+    assert.equal(res.url, "http://omnigent.local/c/s1");
+    assert.equal(res.gone, undefined);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

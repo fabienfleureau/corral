@@ -1,6 +1,6 @@
 # Terminal tasks release their worktree and branch
 
-Status: Proposed
+Status: Proposed (releasing the worktree no longer deletes the session, see [ADR 0040](0040-finished-task-keeps-its-session.md))
 
 Corral asks omnigent to create a worktree and branch for each dispatched code
 task. Until now only an explicit `POST /api/tasks/:id/cleanup` removed them, so
@@ -26,4 +26,6 @@ remove` itself (duplicates omnigent's git ownership and its branch bookkeeping).
 The chosen rule keeps worktree ownership in the `WorkerBackend` seam and the
 decision in Corral. With the omnigent backend, removing the worktree also
 deletes the session, so a cleaned task's Omnigent inspect link no longer works;
-that matches the existing manual cleanup action.
+that matches the existing manual cleanup action. [ADR 0040](0040-finished-task-keeps-its-session.md)
+supersedes that consequence: the worktree is still released, but the session is
+archived rather than deleted.

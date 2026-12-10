@@ -300,6 +300,12 @@ class OmnigentHttpError extends Error {
   }
 }
 
+/** A PATCH refused because the server's schema has no such field: FastAPI
+ *  answers 422 for a forbidden extra and some builds 400. */
+function rejectionOfFields(err: unknown): boolean {
+  return err instanceof OmnigentHttpError && (err.status === 400 || err.status === 422);
+}
+
 export interface OmnigentBackendOptions {
   antigravityActivity?: () => Promise<AntigravityActivitySnapshot>;
 }
@@ -898,19 +904,38 @@ export class OmnigentBackend implements WorkerBackend {
   }
 
   async archive(address: string): Promise<void> {
+    await this.archiveSession(address);
+  }
+
+  /** A finished task keeps its transcript: omnigent removes the worktree
+   *  directory on archive (`delete_worktree`), after the Undo grace, and keeps
+   *  the branch. Deleting the session is the only other way to free the
+   *  directory, and it takes the digest's transcript link with it. */
+  async releaseWorktree(address: string): Promise<void> {
+    await this.archiveSession(address, { deleteWorktree: true });
+  }
+
+  private async archiveSession(address: string, opts: { deleteWorktree?: boolean } = {}): Promise<void> {
     const filed = await this.filedProject(address);
     const patch: Record<string, unknown> = { archived: true };
+    if (opts.deleteWorktree) patch.delete_worktree = true;
     if (filed?.project) patch.project_id = "";
     if (filed?.label) patch.labels = { omni_project: "" };
     let detached = true;
     try {
       await this.request("PATCH", `/v1/sessions/${address}`, patch);
     } catch (err) {
-      if (!filed) throw err;
-      // An older omnigent rejects the unfile fields: archiving alone still
-      // works, but the session may still be filed, so skip project cleanup.
+      // An older omnigent rejects `delete_worktree` (extra fields are refused)
+      // or the unfile fields. Archiving alone still works, but the worktree may
+      // stay on disk and a filed session may stay filed: say so instead of
+      // reporting a release that did not happen.
+      const unsupportedWorktreeRemoval = Boolean(opts.deleteWorktree) && rejectionOfFields(err);
+      if (!filed && !unsupportedWorktreeRemoval) throw err;
       detached = false;
       await this.request("PATCH", `/v1/sessions/${address}`, { archived: true });
+      if (unsupportedWorktreeRemoval) {
+        throw new Error("this omnigent cannot remove a worktree without deleting the session");
+      }
     }
     if (!filed || !detached) return;
     try {

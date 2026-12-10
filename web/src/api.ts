@@ -358,8 +358,10 @@ export const api = {
   runSessionCleanup: (opts?: { dryRun?: boolean }): Promise<SessionCleanupReport> =>
     post<SessionCleanupReport>("/api/sessions/cleanup", opts ?? {}),
   listTerminals: (): Promise<TrackedTerminal[]> => get<TrackedTerminal[]>("/api/terminals"),
-  openSession: (address: string): Promise<{ ok: boolean; opened: boolean; url?: string }> =>
-    post<{ ok: boolean; opened: boolean; url?: string }>(`/api/terminals/${encodeURIComponent(address)}/open`),
+  /** `gone`: the backend no longer has this session (a finished task's cleanup
+   *  used to delete it), so there is no page to open. */
+  openSession: (address: string): Promise<{ ok: boolean; opened: boolean; url?: string; gone?: boolean }> =>
+    post<{ ok: boolean; opened: boolean; url?: string; gone?: boolean }>(`/api/terminals/${encodeURIComponent(address)}/open`),
 
   // ---- repos ----
   listRepos: (): Promise<Repo[]> => get<Repo[]>("/api/repos"),

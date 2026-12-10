@@ -69,11 +69,15 @@ See the [quickstart](../README.md#quickstart) for prerequisites and first launch
   ([ADR 0014](adr/0014-antigravity-permission-bypass.md)), and Corral verifies
   idle Antigravity sessions against local `agy` so active runs stay in
   progress ([ADR 0024](adr/0024-antigravity-local-status-probe.md)).
-- **Cleanup** — when a task is done or archived, Corral asks omnigent to remove
-  its worktree and local branch. An open PR keeps them until the PR is merged or
-  closed, because the review loop still needs the branch. A periodic pass retries
-  leftovers and failed removals; the branch name stays on the task as history
-  ([ADR 0012](adr/0012-terminal-tasks-release-worktrees.md)).
+- **Cleanup** — when a task is done or archived, Corral asks omnigent to release
+  its worktree. An open PR keeps it until the PR is merged or closed, because
+  the review loop still needs the branch. A periodic pass retries leftovers and
+  failed removals; the branch name stays on the task as history ([ADR 0012](adr/0012-terminal-tasks-release-worktrees.md)).
+  The session itself survives: it is archived, so the digest or question item
+  that reports the work still opens its transcript in Omnigent ([ADR 0040](adr/0040-finished-task-keeps-its-session.md)).
+  When a session no longer exists — one deleted before this rule — **Open
+  conversation** says so instead of opening a page that reads "session not
+  found".
   **Favorites** save a harness/model/reasoning combination, scoped to a
   professional or personal repo context. A favorite on an OpenCode DeepSeek
   model shows a pale red **2× peak** tag during its doubled-rate peak hours
