@@ -876,6 +876,134 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
   // A question put off twice already: the inbox flags it and lists it first.
   db.snoozeItem("sample-question", now - 2 * 60 * 60_000);
   db.snoozeItem("sample-question", now - 60 * 60_000);
+
+  // Synthetic benchmark suite, tasks, run, attempts, and multi-judge scores (#/benchmarks, ADR 0041).
+  if (typeof (db as unknown as { insertBenchmarkSuite?: unknown }).insertBenchmarkSuite === "function") {
+    const judges = [
+      { label: "Claude Opus Judge", harness: "claude", model: "opus", reasoning: "high" },
+      { label: "Codex Sol Judge", harness: "codex", model: "gpt-6.1-sol", reasoning: "medium" },
+    ];
+    db.insertBenchmarkSuite({
+      id: "bench-suite-smoke",
+      name: "Core Corral Smoke",
+      description: "Representative bugfix, feature, and refactor tasks from merged PRs",
+      judges,
+      default_timeout_ms: 900_000,
+      default_concurrency: 2,
+      runs_per_task: 1,
+      created_ms: now - 3_600_000,
+      updated_ms: now - 1_800_000,
+    });
+    const benchTasks = [
+      { id: "bench-task-1", title: "Fix auth token refresh", check_command: "npm test" },
+      { id: "bench-task-2", title: "Add keyboard navigation", check_command: "npm test && npm run build" },
+      { id: "bench-task-3", title: "Prorate plan upgrades", check_command: "npm test" },
+    ];
+    for (const bt of benchTasks) {
+      db.insertBenchmarkTask({
+        id: bt.id,
+        suite_id: "bench-suite-smoke",
+        source_task_id: null,
+        title: bt.title,
+        prompt: bt.title,
+        repo_path: "/sample/example-project",
+        base_sha: "a1b2c3d4e5f60000",
+        reference_diff: "diff --git a/src/index.ts b/src/index.ts\n+export const ok = true;\n",
+        pr_url: null,
+        check_command: bt.check_command,
+        judge_notes: "",
+        attachments: [],
+        created_ms: now - 3_500_000,
+        updated_ms: now - 3_500_000,
+      });
+    }
+    const candidates = [
+      { key: "fav:Careful review", label: "Careful review", favorite: "Careful review", harness: "claude", model: "opus", reasoning: "high" },
+      { key: "fav:Quick fix", label: "Quick fix", favorite: "Quick fix", harness: "codex", model: "gpt-6.1-sol", reasoning: "low" },
+      { key: "adhoc:opencode:deepseek-v4.1", label: "opencode / deepseek-v4.1", harness: "opencode", model: "opencode-go/deepseek-v4.1-flash", reasoning: null },
+    ];
+    db.insertBenchmarkRun({
+      id: "bench-run-1",
+      suite_id: "bench-suite-smoke",
+      status: "completed",
+      candidates,
+      task_ids: benchTasks.map((t) => t.id),
+      runs_per_task: 1,
+      timeout_ms: 900_000,
+      concurrency: 2,
+      include_reviewer: false,
+      pause_on_quota: true,
+      judges,
+      created_ms: now - 1_800_000,
+      started_ms: now - 1_800_000,
+      finished_ms: now - 1_200_000,
+      error: null,
+    });
+    const matrix: [number, number, "pass" | "fail", number, number, boolean, number, number][] = [
+      // [candIdx, taskIdx, check, raw, composite, disagreement, durMs, costUsd]
+      [0, 0, "pass", 92.5, 92.5, false, 94_000, 0.142],
+      [0, 1, "pass", 88.0, 88.0, false, 118_000, 0.185],
+      [0, 2, "pass", 90.0, 90.0, false, 102_000, 0.156],
+      [1, 0, "pass", 85.0, 85.0, false, 48_000, 0.064],
+      [1, 1, "fail", 78.0, 40.0, true, 62_000, 0.078],
+      [1, 2, "pass", 81.5, 81.5, false, 53_000, 0.069],
+      [2, 0, "pass", 76.0, 76.0, false, 71_000, 0.021],
+      [2, 1, "fail", 68.0, 40.0, false, 88_000, 0.026],
+      [2, 2, "pass", 74.5, 74.5, false, 65_000, 0.019],
+    ];
+    matrix.forEach(([ci, ti, check, raw, comp, dis, dur, cost], idx) => {
+      const attemptId = `bench-att-${idx + 1}`;
+      const cand = candidates[ci];
+      const bt = benchTasks[ti];
+      db.insertBenchmarkAttempt({
+        id: attemptId,
+        run_id: "bench-run-1",
+        task_id: bt.id,
+        candidate_key: cand.key,
+        candidate_label: cand.label,
+        candidate: cand,
+        repeat_index: 0,
+        status: "completed",
+        session_address: null,
+        candidate_diff: `diff --git a/src/${bt.id}.ts b/src/${bt.id}.ts\n+// candidate ${cand.label}\n`,
+        check_status: check,
+        check_exit_code: check === "pass" ? 0 : 1,
+        check_output: check === "pass" ? "All tests passed." : "FAIL: expected 200, got 401",
+        raw_judge_score: raw,
+        composite_score: comp,
+        disagreement: dis,
+        judge_warning: false,
+        duration_ms: dur,
+        input_tokens: 18_000,
+        output_tokens: 2_400,
+        cost_usd: cost,
+        error: null,
+        created_ms: now - 1_800_000 + idx * 1000,
+        started_ms: now - 1_800_000 + idx * 1000,
+        finished_ms: now - 1_800_000 + idx * 1000 + dur,
+      });
+      judges.forEach((j, ji) => {
+        db.insertBenchmarkJudgment({
+          id: `bench-judg-${idx + 1}-${ji + 1}`,
+          attempt_id: attemptId,
+          judge_index: ji,
+          judge_label: j.label,
+          judge: j,
+          status: "ok",
+          correctness: 4.5,
+          completeness: 4,
+          code_quality: 4.5,
+          tests: check === "pass" ? 4.5 : 3,
+          score: dis ? (ji === 0 ? raw + 12 : raw - 12) : raw,
+          rationale: "Clean change addressing the prompt requirements.",
+          raw_output: "{}",
+          error: null,
+          duration_ms: 4_200,
+          created_ms: now - 1_200_000,
+        });
+      });
+    });
+  }
 }
 
 /** Synthetic Claude session logs so the Usage page has chart data in captures. */

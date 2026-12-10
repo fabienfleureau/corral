@@ -49,6 +49,7 @@ They are required when a change makes or revisits such a decision.
 | [0038](0038-warm-paper-design-language.md) | Proposed (dark palette superseded by 0039) | Warm paper and charcoal palette, tiered tactile controls, and self-hosted JetBrains Mono; no longer mirrors omnigent's dark palette |
 | [0039](0039-cool-slate-dark-theme.md) | Proposed | Dark theme maps onto omnigent's dark tokens: near-black slate grounds, near-white primary, blue accent |
 | [0040](0040-finished-task-keeps-its-session.md) | Proposed | Releasing a finished task's worktree archives its session instead of deleting it, and the inbox stops linking to a session the backend no longer has |
+| [0041](0041-model-harness-benchmarks.md) | Accepted | Native model/harness benchmarks in isolated `benchmark_*` tables, throwaway detached worktrees, and blind multi-judge LLM-as-Judge scoring |
 
 Records 0001 and 0002 predate this index and retain their original concise text.
 Their status here reflects the repository's existing product rules.

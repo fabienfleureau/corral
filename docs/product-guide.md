@@ -393,3 +393,12 @@ Changing the calculation or unit starts a fresh report, memory file, last measur
 Edits to the name, sources, product context and goal preserve the current research.
 
 **Build team artifact** turns the saved reports into a private Claude artifact for a team update. Choose a one pager to share ahead of the meeting or slides to present live. The first four sections tell the core story — current value, evolution and why, work and impact, and next steps. You can also add goal and trajectory, data confidence, decisions needed, risks and blockers, or a short methods note; the first three are on by default. An optional audience note steers the tone. Corral starts a Claude task, and its link to the artifact appears in the inbox. Run an analysis first: with no report there is nothing to summarise. The artifact is a snapshot; build another one after the next cycle if the numbers changed.
+
+## Benchmarks (`#/benchmarks`)
+
+Compare saved **Favorites** or ad-hoc harness/model/reasoning configurations on curated replay suites of your own Corral tasks:
+
+- **Pin to benchmark suite…** in a completed `code` task's overflow menu (`#/tasks`) snapshots its prompt, attachments, repository path, pinned `base_sha`, and reference merged PR diff into SQLite so suites never drift. You can also add custom synthetic tasks and configure per-repo default check commands.
+- **Runs** executes each candidate unattended in a throwaway detached git worktree at `base_sha`, runs deterministic verification checks (`Checks: PASS / FAIL / NONE`), and tracks wall time and token/USD cost. Runs mark `interrupted` on server restart for manual **Resume**, and `quota_limited` attempts can pause that configuration's queue.
+- **Blind Multi-Judge Panel** scores each non-empty diff on a fixed 4-dimension rubric (`correctness` 40%, `completeness` 25%, `code_quality` 20%, `tests` 15%), capping composite scores at 40/100 when deterministic checks fail and flagging judge disagreement (>20 pts). Use **Re-judge** to re-score saved diffs after updating the judge panel.
+- **Leaderboard** shows the conf × task matrix with cell drill-down (diff, check output, per-judge rationales) and **Copy Markdown table**.

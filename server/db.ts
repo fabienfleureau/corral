@@ -3,7 +3,39 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { StatementSync } from "node:sqlite";
-import type { Epic, EpicAgentCycle, EpicAmendment, EpicDesign, EpicLink, EpicTicket, Item, ItemKind, ItemStatus, MetricEvent, PlanReview, PlanReviewComment, PlanRevision, PlanSubtask, Repo, Task, TaskAttachment, TaskStatus, TrackedTerminal } from "./types.ts";
+import type {
+  BenchmarkAttempt,
+  BenchmarkAttemptStatus,
+  BenchmarkCandidateConf,
+  BenchmarkCheckStatus,
+  BenchmarkJudgeConf,
+  BenchmarkJudgment,
+  BenchmarkRepoSetting,
+  BenchmarkRun,
+  BenchmarkRunStatus,
+  BenchmarkSuite,
+  BenchmarkTask,
+  BenchmarkTaskAttachment,
+  Epic,
+  EpicAgentCycle,
+  EpicAmendment,
+  EpicDesign,
+  EpicLink,
+  EpicTicket,
+  Item,
+  ItemKind,
+  ItemStatus,
+  MetricEvent,
+  PlanReview,
+  PlanReviewComment,
+  PlanRevision,
+  PlanSubtask,
+  Repo,
+  Task,
+  TaskAttachment,
+  TaskStatus,
+  TrackedTerminal,
+} from "./types.ts";
 import type { SessionCleanupReport } from "../shared/session-cleanup.ts";
 import { logTaskChanges, TRACKED_TASK_FIELDS, type TaskEvent } from "./task-events.ts";
 
@@ -232,6 +264,112 @@ CREATE TABLE IF NOT EXISTS session_cleanup_runs (
   report TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_session_cleanup_runs_ts ON session_cleanup_runs(ran_ms DESC);
+
+-- Model / harness benchmarks (ADR 0041): strictly isolated from tasks, items,
+-- terminals, and metrics_events.
+CREATE TABLE IF NOT EXISTS benchmark_suites (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  judges_json TEXT NOT NULL DEFAULT '[]',
+  default_timeout_ms INTEGER NOT NULL DEFAULT 900000,
+  default_concurrency INTEGER NOT NULL DEFAULT 2,
+  runs_per_task INTEGER NOT NULL DEFAULT 1,
+  created_ms INTEGER NOT NULL,
+  updated_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS benchmark_tasks (
+  id TEXT PRIMARY KEY,
+  suite_id TEXT NOT NULL,
+  source_task_id TEXT,
+  title TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  repo_path TEXT NOT NULL,
+  base_sha TEXT NOT NULL,
+  reference_diff TEXT NOT NULL DEFAULT '',
+  pr_url TEXT,
+  check_command TEXT,
+  judge_notes TEXT NOT NULL DEFAULT '',
+  attachments_json TEXT NOT NULL DEFAULT '[]',
+  created_ms INTEGER NOT NULL,
+  updated_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_benchmark_tasks_suite ON benchmark_tasks(suite_id);
+
+CREATE TABLE IF NOT EXISTS benchmark_repo_settings (
+  repo_path TEXT PRIMARY KEY,
+  check_command TEXT NOT NULL DEFAULT '',
+  updated_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS benchmark_runs (
+  id TEXT PRIMARY KEY,
+  suite_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  candidates_json TEXT NOT NULL,
+  task_ids_json TEXT NOT NULL,
+  runs_per_task INTEGER NOT NULL DEFAULT 1,
+  timeout_ms INTEGER NOT NULL DEFAULT 900000,
+  concurrency INTEGER NOT NULL DEFAULT 2,
+  include_reviewer INTEGER NOT NULL DEFAULT 0,
+  pause_on_quota INTEGER NOT NULL DEFAULT 1,
+  judges_json TEXT NOT NULL DEFAULT '[]',
+  created_ms INTEGER NOT NULL,
+  started_ms INTEGER,
+  finished_ms INTEGER,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_benchmark_runs_suite ON benchmark_runs(suite_id);
+
+CREATE TABLE IF NOT EXISTS benchmark_attempts (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  candidate_key TEXT NOT NULL,
+  candidate_label TEXT NOT NULL,
+  candidate_json TEXT NOT NULL,
+  repeat_index INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  session_address TEXT,
+  candidate_diff TEXT NOT NULL DEFAULT '',
+  check_status TEXT NOT NULL DEFAULT 'none',
+  check_exit_code INTEGER,
+  check_output TEXT NOT NULL DEFAULT '',
+  raw_judge_score REAL,
+  composite_score REAL,
+  disagreement INTEGER NOT NULL DEFAULT 0,
+  judge_warning INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cost_usd REAL,
+  error TEXT,
+  created_ms INTEGER NOT NULL,
+  started_ms INTEGER,
+  finished_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_benchmark_attempts_run ON benchmark_attempts(run_id);
+
+CREATE TABLE IF NOT EXISTS benchmark_judgments (
+  id TEXT PRIMARY KEY,
+  attempt_id TEXT NOT NULL,
+  judge_index INTEGER NOT NULL,
+  judge_label TEXT NOT NULL,
+  judge_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  correctness REAL,
+  completeness REAL,
+  code_quality REAL,
+  tests REAL,
+  score REAL,
+  rationale TEXT NOT NULL DEFAULT '',
+  raw_output TEXT NOT NULL DEFAULT '',
+  error TEXT,
+  duration_ms INTEGER,
+  created_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_benchmark_judgments_attempt ON benchmark_judgments(attempt_id);
 `;
 
 export class Db {
@@ -1208,5 +1346,482 @@ export class Db {
     return this.stmt(
       `SELECT epic_id, run_name, run_state, address, finished_ms FROM epic_agents`,
     ).all() as unknown as { epic_id: string; run_name: string | null; run_state: string | null; address: string | null; finished_ms: number | null }[];
+  }
+
+  // ---- benchmarks (ADR 0041) ----
+
+  private mapBenchmarkSuite(r: Record<string, unknown>): BenchmarkSuite {
+    return {
+      id: r.id as string,
+      name: r.name as string,
+      description: (r.description as string) ?? "",
+      judges: JSON.parse((r.judges_json as string) || "[]") as BenchmarkJudgeConf[],
+      default_timeout_ms: Number(r.default_timeout_ms ?? 900_000),
+      default_concurrency: Number(r.default_concurrency ?? 2),
+      runs_per_task: Number(r.runs_per_task ?? 1),
+      created_ms: Number(r.created_ms),
+      updated_ms: Number(r.updated_ms),
+    };
+  }
+
+  listBenchmarkSuites(): BenchmarkSuite[] {
+    const rows = this.stmt(`SELECT * FROM benchmark_suites ORDER BY updated_ms DESC, created_ms DESC`).all() as Record<string, unknown>[];
+    return rows.map((r) => this.mapBenchmarkSuite(r));
+  }
+
+  getBenchmarkSuite(id: string): BenchmarkSuite | null {
+    const row = this.stmt(`SELECT * FROM benchmark_suites WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapBenchmarkSuite(row) : null;
+  }
+
+  insertBenchmarkSuite(suite: BenchmarkSuite): BenchmarkSuite {
+    this.stmt(
+      `INSERT INTO benchmark_suites (id, name, description, judges_json, default_timeout_ms, default_concurrency, runs_per_task, created_ms, updated_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      suite.id,
+      suite.name,
+      suite.description,
+      JSON.stringify(suite.judges),
+      suite.default_timeout_ms,
+      suite.default_concurrency,
+      suite.runs_per_task,
+      suite.created_ms,
+      suite.updated_ms,
+    );
+    return suite;
+  }
+
+  updateBenchmarkSuite(
+    id: string,
+    patch: Partial<Pick<BenchmarkSuite, "name" | "description" | "judges" | "default_timeout_ms" | "default_concurrency" | "runs_per_task">>,
+  ): BenchmarkSuite | null {
+    const current = this.getBenchmarkSuite(id);
+    if (!current) return null;
+    const next: BenchmarkSuite = {
+      ...current,
+      name: patch.name !== undefined ? patch.name : current.name,
+      description: patch.description !== undefined ? patch.description : current.description,
+      judges: patch.judges !== undefined ? patch.judges : current.judges,
+      default_timeout_ms: patch.default_timeout_ms !== undefined ? patch.default_timeout_ms : current.default_timeout_ms,
+      default_concurrency: patch.default_concurrency !== undefined ? patch.default_concurrency : current.default_concurrency,
+      runs_per_task: patch.runs_per_task !== undefined ? patch.runs_per_task : current.runs_per_task,
+      updated_ms: Date.now(),
+    };
+    this.stmt(
+      `UPDATE benchmark_suites
+       SET name = ?, description = ?, judges_json = ?, default_timeout_ms = ?, default_concurrency = ?, runs_per_task = ?, updated_ms = ?
+       WHERE id = ?`,
+    ).run(
+      next.name,
+      next.description,
+      JSON.stringify(next.judges),
+      next.default_timeout_ms,
+      next.default_concurrency,
+      next.runs_per_task,
+      next.updated_ms,
+      id,
+    );
+    return next;
+  }
+
+  deleteBenchmarkSuite(id: string): boolean {
+    const runs = this.listBenchmarkRuns(id);
+    for (const run of runs) this.deleteBenchmarkRun(run.id);
+    this.stmt(`DELETE FROM benchmark_tasks WHERE suite_id = ?`).run(id);
+    const info = this.stmt(`DELETE FROM benchmark_suites WHERE id = ?`).run(id);
+    return info.changes > 0;
+  }
+
+  private mapBenchmarkTask(r: Record<string, unknown>): BenchmarkTask {
+    return {
+      id: r.id as string,
+      suite_id: r.suite_id as string,
+      source_task_id: (r.source_task_id as string | null) ?? null,
+      title: r.title as string,
+      prompt: r.prompt as string,
+      repo_path: r.repo_path as string,
+      base_sha: r.base_sha as string,
+      reference_diff: (r.reference_diff as string) ?? "",
+      pr_url: (r.pr_url as string | null) ?? null,
+      check_command: (r.check_command as string | null) ?? null,
+      judge_notes: (r.judge_notes as string) ?? "",
+      attachments: JSON.parse((r.attachments_json as string) || "[]") as BenchmarkTaskAttachment[],
+      created_ms: Number(r.created_ms),
+      updated_ms: Number(r.updated_ms),
+    };
+  }
+
+  listBenchmarkTasks(suiteId: string): BenchmarkTask[] {
+    const rows = this.stmt(`SELECT * FROM benchmark_tasks WHERE suite_id = ? ORDER BY created_ms ASC`).all(suiteId) as Record<string, unknown>[];
+    return rows.map((r) => this.mapBenchmarkTask(r));
+  }
+
+  getBenchmarkTask(id: string): BenchmarkTask | null {
+    const row = this.stmt(`SELECT * FROM benchmark_tasks WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapBenchmarkTask(row) : null;
+  }
+
+  insertBenchmarkTask(task: BenchmarkTask): BenchmarkTask {
+    this.stmt(
+      `INSERT INTO benchmark_tasks
+       (id, suite_id, source_task_id, title, prompt, repo_path, base_sha, reference_diff, pr_url, check_command, judge_notes, attachments_json, created_ms, updated_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      task.id,
+      task.suite_id,
+      task.source_task_id,
+      task.title,
+      task.prompt,
+      task.repo_path,
+      task.base_sha,
+      task.reference_diff,
+      task.pr_url,
+      task.check_command,
+      task.judge_notes,
+      JSON.stringify(task.attachments),
+      task.created_ms,
+      task.updated_ms,
+    );
+    return task;
+  }
+
+  updateBenchmarkTask(
+    id: string,
+    patch: Partial<Pick<BenchmarkTask, "title" | "prompt" | "repo_path" | "base_sha" | "reference_diff" | "pr_url" | "check_command" | "judge_notes" | "attachments">>,
+  ): BenchmarkTask | null {
+    const current = this.getBenchmarkTask(id);
+    if (!current) return null;
+    const next: BenchmarkTask = {
+      ...current,
+      title: patch.title !== undefined ? patch.title : current.title,
+      prompt: patch.prompt !== undefined ? patch.prompt : current.prompt,
+      repo_path: patch.repo_path !== undefined ? patch.repo_path : current.repo_path,
+      base_sha: patch.base_sha !== undefined ? patch.base_sha : current.base_sha,
+      reference_diff: patch.reference_diff !== undefined ? patch.reference_diff : current.reference_diff,
+      pr_url: patch.pr_url !== undefined ? patch.pr_url : current.pr_url,
+      check_command: patch.check_command !== undefined ? patch.check_command : current.check_command,
+      judge_notes: patch.judge_notes !== undefined ? patch.judge_notes : current.judge_notes,
+      attachments: patch.attachments !== undefined ? patch.attachments : current.attachments,
+      updated_ms: Date.now(),
+    };
+    this.stmt(
+      `UPDATE benchmark_tasks
+       SET title = ?, prompt = ?, repo_path = ?, base_sha = ?, reference_diff = ?, pr_url = ?, check_command = ?, judge_notes = ?, attachments_json = ?, updated_ms = ?
+       WHERE id = ?`,
+    ).run(
+      next.title,
+      next.prompt,
+      next.repo_path,
+      next.base_sha,
+      next.reference_diff,
+      next.pr_url,
+      next.check_command,
+      next.judge_notes,
+      JSON.stringify(next.attachments),
+      next.updated_ms,
+      id,
+    );
+    return next;
+  }
+
+  deleteBenchmarkTask(id: string): boolean {
+    const info = this.stmt(`DELETE FROM benchmark_tasks WHERE id = ?`).run(id);
+    return info.changes > 0;
+  }
+
+  listBenchmarkRepoSettings(): BenchmarkRepoSetting[] {
+    return this.stmt(`SELECT repo_path, check_command, updated_ms FROM benchmark_repo_settings ORDER BY repo_path ASC`).all() as unknown as BenchmarkRepoSetting[];
+  }
+
+  getBenchmarkRepoSetting(repoPath: string): BenchmarkRepoSetting | null {
+    const row = this.stmt(`SELECT repo_path, check_command, updated_ms FROM benchmark_repo_settings WHERE repo_path = ?`).get(repoPath) as BenchmarkRepoSetting | undefined;
+    return row ?? null;
+  }
+
+  setBenchmarkRepoSetting(repoPath: string, checkCommand: string): BenchmarkRepoSetting {
+    const now = Date.now();
+    this.stmt(
+      `INSERT INTO benchmark_repo_settings (repo_path, check_command, updated_ms)
+       VALUES (?, ?, ?)
+       ON CONFLICT(repo_path) DO UPDATE SET check_command = excluded.check_command, updated_ms = excluded.updated_ms`,
+    ).run(repoPath, checkCommand, now);
+    return { repo_path: repoPath, check_command: checkCommand, updated_ms: now };
+  }
+
+  private mapBenchmarkRun(r: Record<string, unknown>): BenchmarkRun {
+    return {
+      id: r.id as string,
+      suite_id: r.suite_id as string,
+      status: r.status as BenchmarkRunStatus,
+      candidates: JSON.parse((r.candidates_json as string) || "[]") as BenchmarkCandidateConf[],
+      task_ids: JSON.parse((r.task_ids_json as string) || "[]") as string[],
+      runs_per_task: Number(r.runs_per_task ?? 1),
+      timeout_ms: Number(r.timeout_ms ?? 900_000),
+      concurrency: Number(r.concurrency ?? 2),
+      include_reviewer: Boolean(r.include_reviewer),
+      pause_on_quota: Boolean(r.pause_on_quota),
+      judges: JSON.parse((r.judges_json as string) || "[]") as BenchmarkJudgeConf[],
+      created_ms: Number(r.created_ms),
+      started_ms: r.started_ms != null ? Number(r.started_ms) : null,
+      finished_ms: r.finished_ms != null ? Number(r.finished_ms) : null,
+      error: (r.error as string | null) ?? null,
+    };
+  }
+
+  listBenchmarkRuns(suiteId?: string): BenchmarkRun[] {
+    const rows = suiteId
+      ? (this.stmt(`SELECT * FROM benchmark_runs WHERE suite_id = ? ORDER BY created_ms DESC`).all(suiteId) as Record<string, unknown>[])
+      : (this.stmt(`SELECT * FROM benchmark_runs ORDER BY created_ms DESC`).all() as Record<string, unknown>[]);
+    return rows.map((r) => this.mapBenchmarkRun(r));
+  }
+
+  getBenchmarkRun(id: string): BenchmarkRun | null {
+    const row = this.stmt(`SELECT * FROM benchmark_runs WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapBenchmarkRun(row) : null;
+  }
+
+  insertBenchmarkRun(run: BenchmarkRun): BenchmarkRun {
+    this.stmt(
+      `INSERT INTO benchmark_runs
+       (id, suite_id, status, candidates_json, task_ids_json, runs_per_task, timeout_ms, concurrency, include_reviewer, pause_on_quota, judges_json, created_ms, started_ms, finished_ms, error)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      run.id,
+      run.suite_id,
+      run.status,
+      JSON.stringify(run.candidates),
+      JSON.stringify(run.task_ids),
+      run.runs_per_task,
+      run.timeout_ms,
+      run.concurrency,
+      run.include_reviewer ? 1 : 0,
+      run.pause_on_quota ? 1 : 0,
+      JSON.stringify(run.judges),
+      run.created_ms,
+      run.started_ms,
+      run.finished_ms,
+      run.error,
+    );
+    return run;
+  }
+
+  updateBenchmarkRun(
+    id: string,
+    patch: Partial<Pick<BenchmarkRun, "status" | "judges" | "started_ms" | "finished_ms" | "error">>,
+  ): BenchmarkRun | null {
+    const current = this.getBenchmarkRun(id);
+    if (!current) return null;
+    const next: BenchmarkRun = {
+      ...current,
+      status: patch.status !== undefined ? patch.status : current.status,
+      judges: patch.judges !== undefined ? patch.judges : current.judges,
+      started_ms: patch.started_ms !== undefined ? patch.started_ms : current.started_ms,
+      finished_ms: patch.finished_ms !== undefined ? patch.finished_ms : current.finished_ms,
+      error: patch.error !== undefined ? patch.error : current.error,
+    };
+    this.stmt(
+      `UPDATE benchmark_runs SET status = ?, judges_json = ?, started_ms = ?, finished_ms = ?, error = ? WHERE id = ?`,
+    ).run(next.status, JSON.stringify(next.judges), next.started_ms, next.finished_ms, next.error, id);
+    return next;
+  }
+
+  deleteBenchmarkRun(id: string): boolean {
+    const attempts = this.listBenchmarkAttempts(id);
+    for (const a of attempts) this.deleteBenchmarkJudgmentsForAttempt(a.id);
+    this.stmt(`DELETE FROM benchmark_attempts WHERE run_id = ?`).run(id);
+    const info = this.stmt(`DELETE FROM benchmark_runs WHERE id = ?`).run(id);
+    return info.changes > 0;
+  }
+
+  markRunningBenchmarksInterrupted(): number {
+    const now = Date.now();
+    const info = this.stmt(
+      `UPDATE benchmark_runs SET status = 'interrupted', finished_ms = COALESCE(finished_ms, ?) WHERE status = 'running'`,
+    ).run(now);
+    this.stmt(
+      `UPDATE benchmark_attempts SET status = 'pending', started_ms = NULL WHERE status IN ('running', 'judging') AND run_id IN (SELECT id FROM benchmark_runs WHERE status = 'interrupted')`,
+    ).run();
+    return Number(info.changes);
+  }
+
+  private mapBenchmarkAttempt(r: Record<string, unknown>): BenchmarkAttempt {
+    return {
+      id: r.id as string,
+      run_id: r.run_id as string,
+      task_id: r.task_id as string,
+      candidate_key: r.candidate_key as string,
+      candidate_label: r.candidate_label as string,
+      candidate: JSON.parse((r.candidate_json as string) || "{}") as BenchmarkCandidateConf,
+      repeat_index: Number(r.repeat_index ?? 0),
+      status: r.status as BenchmarkAttemptStatus,
+      session_address: (r.session_address as string | null) ?? null,
+      candidate_diff: (r.candidate_diff as string) ?? "",
+      check_status: (r.check_status as BenchmarkCheckStatus) ?? "none",
+      check_exit_code: r.check_exit_code != null ? Number(r.check_exit_code) : null,
+      check_output: (r.check_output as string) ?? "",
+      raw_judge_score: r.raw_judge_score != null ? Number(r.raw_judge_score) : null,
+      composite_score: r.composite_score != null ? Number(r.composite_score) : null,
+      disagreement: Boolean(r.disagreement),
+      judge_warning: Boolean(r.judge_warning),
+      duration_ms: r.duration_ms != null ? Number(r.duration_ms) : null,
+      input_tokens: r.input_tokens != null ? Number(r.input_tokens) : null,
+      output_tokens: r.output_tokens != null ? Number(r.output_tokens) : null,
+      cost_usd: r.cost_usd != null ? Number(r.cost_usd) : null,
+      error: (r.error as string | null) ?? null,
+      created_ms: Number(r.created_ms),
+      started_ms: r.started_ms != null ? Number(r.started_ms) : null,
+      finished_ms: r.finished_ms != null ? Number(r.finished_ms) : null,
+    };
+  }
+
+  listBenchmarkAttempts(runId: string): BenchmarkAttempt[] {
+    const rows = this.stmt(`SELECT * FROM benchmark_attempts WHERE run_id = ? ORDER BY created_ms ASC, repeat_index ASC`).all(runId) as Record<string, unknown>[];
+    return rows.map((r) => this.mapBenchmarkAttempt(r));
+  }
+
+  getBenchmarkAttempt(id: string): BenchmarkAttempt | null {
+    const row = this.stmt(`SELECT * FROM benchmark_attempts WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapBenchmarkAttempt(row) : null;
+  }
+
+  insertBenchmarkAttempt(attempt: BenchmarkAttempt): BenchmarkAttempt {
+    this.stmt(
+      `INSERT INTO benchmark_attempts
+       (id, run_id, task_id, candidate_key, candidate_label, candidate_json, repeat_index, status, session_address, candidate_diff, check_status, check_exit_code, check_output, raw_judge_score, composite_score, disagreement, judge_warning, duration_ms, input_tokens, output_tokens, cost_usd, error, created_ms, started_ms, finished_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      attempt.id,
+      attempt.run_id,
+      attempt.task_id,
+      attempt.candidate_key,
+      attempt.candidate_label,
+      JSON.stringify(attempt.candidate),
+      attempt.repeat_index,
+      attempt.status,
+      attempt.session_address,
+      attempt.candidate_diff,
+      attempt.check_status,
+      attempt.check_exit_code,
+      attempt.check_output,
+      attempt.raw_judge_score,
+      attempt.composite_score,
+      attempt.disagreement ? 1 : 0,
+      attempt.judge_warning ? 1 : 0,
+      attempt.duration_ms,
+      attempt.input_tokens,
+      attempt.output_tokens,
+      attempt.cost_usd,
+      attempt.error,
+      attempt.created_ms,
+      attempt.started_ms,
+      attempt.finished_ms,
+    );
+    return attempt;
+  }
+
+  updateBenchmarkAttempt(
+    id: string,
+    patch: Partial<Omit<BenchmarkAttempt, "id" | "run_id" | "task_id" | "candidate_key" | "candidate_label" | "candidate" | "repeat_index" | "created_ms">>,
+  ): BenchmarkAttempt | null {
+    const current = this.getBenchmarkAttempt(id);
+    if (!current) return null;
+    const next: BenchmarkAttempt = {
+      ...current,
+      ...patch,
+    };
+    this.stmt(
+      `UPDATE benchmark_attempts
+       SET status = ?, session_address = ?, candidate_diff = ?, check_status = ?, check_exit_code = ?, check_output = ?,
+           raw_judge_score = ?, composite_score = ?, disagreement = ?, judge_warning = ?,
+           duration_ms = ?, input_tokens = ?, output_tokens = ?, cost_usd = ?, error = ?, started_ms = ?, finished_ms = ?
+       WHERE id = ?`,
+    ).run(
+      next.status,
+      next.session_address,
+      next.candidate_diff,
+      next.check_status,
+      next.check_exit_code,
+      next.check_output,
+      next.raw_judge_score,
+      next.composite_score,
+      next.disagreement ? 1 : 0,
+      next.judge_warning ? 1 : 0,
+      next.duration_ms,
+      next.input_tokens,
+      next.output_tokens,
+      next.cost_usd,
+      next.error,
+      next.started_ms,
+      next.finished_ms,
+      id,
+    );
+    return next;
+  }
+
+  private mapBenchmarkJudgment(r: Record<string, unknown>): BenchmarkJudgment {
+    return {
+      id: r.id as string,
+      attempt_id: r.attempt_id as string,
+      judge_index: Number(r.judge_index),
+      judge_label: r.judge_label as string,
+      judge: JSON.parse((r.judge_json as string) || "{}") as BenchmarkJudgeConf,
+      status: r.status as "ok" | "errored",
+      correctness: r.correctness != null ? Number(r.correctness) : null,
+      completeness: r.completeness != null ? Number(r.completeness) : null,
+      code_quality: r.code_quality != null ? Number(r.code_quality) : null,
+      tests: r.tests != null ? Number(r.tests) : null,
+      score: r.score != null ? Number(r.score) : null,
+      rationale: (r.rationale as string) ?? "",
+      raw_output: (r.raw_output as string) ?? "",
+      error: (r.error as string | null) ?? null,
+      duration_ms: r.duration_ms != null ? Number(r.duration_ms) : null,
+      created_ms: Number(r.created_ms),
+    };
+  }
+
+  listBenchmarkJudgments(attemptId: string): BenchmarkJudgment[] {
+    const rows = this.stmt(`SELECT * FROM benchmark_judgments WHERE attempt_id = ? ORDER BY judge_index ASC, created_ms ASC`).all(attemptId) as Record<string, unknown>[];
+    return rows.map((r) => this.mapBenchmarkJudgment(r));
+  }
+
+  listBenchmarkJudgmentsForRun(runId: string): BenchmarkJudgment[] {
+    const rows = this.stmt(
+      `SELECT j.* FROM benchmark_judgments j
+       INNER JOIN benchmark_attempts a ON a.id = j.attempt_id
+       WHERE a.run_id = ?
+       ORDER BY j.judge_index ASC, j.created_ms ASC`,
+    ).all(runId) as Record<string, unknown>[];
+    return rows.map((r) => this.mapBenchmarkJudgment(r));
+  }
+
+  insertBenchmarkJudgment(j: BenchmarkJudgment): BenchmarkJudgment {
+    this.stmt(
+      `INSERT INTO benchmark_judgments
+       (id, attempt_id, judge_index, judge_label, judge_json, status, correctness, completeness, code_quality, tests, score, rationale, raw_output, error, duration_ms, created_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      j.id,
+      j.attempt_id,
+      j.judge_index,
+      j.judge_label,
+      JSON.stringify(j.judge),
+      j.status,
+      j.correctness,
+      j.completeness,
+      j.code_quality,
+      j.tests,
+      j.score,
+      j.rationale,
+      j.raw_output,
+      j.error,
+      j.duration_ms,
+      j.created_ms,
+    );
+    return j;
+  }
+
+  deleteBenchmarkJudgmentsForAttempt(attemptId: string): void {
+    this.stmt(`DELETE FROM benchmark_judgments WHERE attempt_id = ?`).run(attemptId);
   }
 }

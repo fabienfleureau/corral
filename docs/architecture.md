@@ -173,3 +173,15 @@ For a consequential new boundary or technology choice, write an
 [ADR](adr/README.md) in the same PR and update this page if the architecture
 changes. Record alternatives and consequences from that actual decision;
 existing implementation details here are not reconstructed historical ADRs.
+
+## Benchmarks (`server/benchmark.ts`, ADR 0041)
+
+Model and harness benchmarks live in dedicated `benchmark_*` SQLite tables
+(`benchmark_suites`, `benchmark_tasks`, `benchmark_runs`,
+`benchmark_attempts`, `benchmark_judgments`, `benchmark_repo_settings`) so
+synthetic replay runs never pollute `tasks`, `items`, `terminals`, or
+`#/improve` metrics. `BenchmarkRunner` runs each candidate in a throwaway
+detached git worktree (`git worktree add --detach`) via `WorkerBackend` with
+`taskId: null` and `git: null`, captures `git diff`, runs optional
+deterministic verification checks, and scores non-empty diffs using a blind
+2–3 judge panel over `WorkerBackend` on a 4-dimension rubric.

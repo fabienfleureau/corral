@@ -463,3 +463,176 @@ export type ApprovePlanResponse = {
   children: Task[];
   dispatch_errors: PlanDispatchFailure[];
 };
+
+export type BenchmarkJudgeConf = {
+  label: string;
+  harness: string;
+  agent?: string | null;
+  model?: string | null;
+  reasoning?: string | null;
+};
+
+export type BenchmarkCandidateConf = {
+  key: string;
+  label: string;
+  favorite?: string | null;
+  harness: string;
+  agent?: string | null;
+  model?: string | null;
+  reasoning?: string | null;
+  review?: string | null;
+};
+
+export type BenchmarkSuite = {
+  id: string;
+  name: string;
+  description: string;
+  judges: BenchmarkJudgeConf[];
+  default_timeout_ms: number;
+  default_concurrency: number;
+  runs_per_task: number;
+  created_ms: number;
+  updated_ms: number;
+  task_count?: number;
+  run_count?: number;
+};
+
+export type BenchmarkTask = {
+  id: string;
+  suite_id: string;
+  source_task_id: string | null;
+  title: string;
+  prompt: string;
+  repo_path: string;
+  base_sha: string;
+  reference_diff: string;
+  pr_url: string | null;
+  check_command: string | null;
+  judge_notes: string;
+  created_ms: number;
+  updated_ms: number;
+};
+
+export type BenchmarkRepoSetting = {
+  repo_path: string;
+  check_command: string;
+  updated_ms: number;
+};
+
+export type BenchmarkRunStatus = "running" | "completed" | "cancelled" | "interrupted" | "failed";
+export type BenchmarkAttemptStatus =
+  | "pending"
+  | "running"
+  | "judging"
+  | "completed"
+  | "blocked"
+  | "timed_out"
+  | "quota_limited"
+  | "cancelled"
+  | "failed";
+export type BenchmarkCheckStatus = "pass" | "fail" | "none";
+
+export type BenchmarkAttempt = {
+  id: string;
+  run_id: string;
+  task_id: string;
+  candidate_key: string;
+  candidate_label: string;
+  candidate: BenchmarkCandidateConf;
+  repeat_index: number;
+  status: BenchmarkAttemptStatus;
+  session_address: string | null;
+  candidate_diff: string;
+  check_status: BenchmarkCheckStatus;
+  check_exit_code: number | null;
+  check_output: string;
+  raw_judge_score: number | null;
+  composite_score: number | null;
+  disagreement: boolean;
+  judge_warning: boolean;
+  duration_ms: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cost_usd: number | null;
+  error: string | null;
+  created_ms: number;
+  started_ms: number | null;
+  finished_ms: number | null;
+};
+
+export type BenchmarkJudgment = {
+  id: string;
+  attempt_id: string;
+  judge_index: number;
+  judge_label: string;
+  judge: BenchmarkJudgeConf;
+  status: "ok" | "errored";
+  correctness: number | null;
+  completeness: number | null;
+  code_quality: number | null;
+  tests: number | null;
+  score: number | null;
+  rationale: string;
+  raw_output: string;
+  error: string | null;
+  duration_ms: number | null;
+  created_ms: number;
+};
+
+export type BenchmarkRun = {
+  id: string;
+  suite_id: string;
+  status: BenchmarkRunStatus;
+  candidates: BenchmarkCandidateConf[];
+  task_ids: string[];
+  runs_per_task: number;
+  timeout_ms: number;
+  concurrency: number;
+  include_reviewer: boolean;
+  pause_on_quota: boolean;
+  judges: BenchmarkJudgeConf[];
+  created_ms: number;
+  started_ms: number | null;
+  finished_ms: number | null;
+  error: string | null;
+  attempts?: BenchmarkAttempt[];
+  judgments?: BenchmarkJudgment[];
+};
+
+export type BenchmarkLeaderboardCell = {
+  task_id: string;
+  attempt_ids: string[];
+  mean_composite: number | null;
+  spread_composite: number | null;
+  mean_raw_judge: number | null;
+  pass_count: number;
+  total_count: number;
+  check_status: BenchmarkCheckStatus | "mixed";
+  disagreement: boolean;
+  judge_warning: boolean;
+  avg_duration_ms: number | null;
+  total_cost_usd: number | null;
+};
+
+export type BenchmarkLeaderboardRow = {
+  candidate_key: string;
+  candidate_label: string;
+  candidate: BenchmarkCandidateConf;
+  avg_composite: number | null;
+  avg_raw_judge: number | null;
+  pass_rate: number | null;
+  avg_duration_ms: number | null;
+  total_cost_usd: number | null;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  cells: Record<string, BenchmarkLeaderboardCell>;
+};
+
+export type BenchmarkLeaderboard = {
+  suite_id: string;
+  suite_name: string;
+  run_id: string | null;
+  tasks: { id: string; title: string; repo_path: string }[];
+  rows: BenchmarkLeaderboardRow[];
+  markdown: string;
+};

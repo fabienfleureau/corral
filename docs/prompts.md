@@ -58,6 +58,8 @@ Review this PR/MR: <pr url>      # only for a review task
 | `skills/pre-pr-review.md` | non-review task dispatched **with a reviewer** (`review` in the dispatch options) | `{review_command}` | dropped |
 | `skills/pre-pr-delegate-review.md` | **replaces** `pre-pr-review.md` when the reviewer is a delegate (`delegate` instead of `command`) | `{review_agent}`, `{base_branch}` | one-line fallback: send the changes to the `{review_agent}` sub-agent with `sys_session_send`, fix or decline each finding |
 | `skills/ocr-delegate.md` | **not part of the task prompt**: the standing instructions of the review sub-agent, written into the omnigent bundle the delegate reviewer's agent is registered from (`delegateBundle()` in `server/omnigent.ts`) | — | three-line fallback in `server/dispatch.ts` (`OCR_DELEGATE_FALLBACK`) |
+| `skills/benchmark.md` | every benchmark candidate attempt (`benchmarkCandidatePrompt()` in `server/benchmark.ts`) | — | unattended single-shot fallback: do not ask questions, do not push/PR, leave changes in working tree |
+| `skills/benchmark-judge.md` | every benchmark judge call (`benchmarkJudgePrompt()` in `server/benchmark.ts`) | — | read-only 4-dimension JSON rubric fallback |
 | `skills/review.md` | **replaces** the two files above when `task.kind === "review"` — a review must not commit, push or open a PR | `{pr_url}`, `{corral_url}`, `{corral_token}`, `{task_id}` | fallback: *"Review the PR/MR. Do not change code. Ask before posting any comment."* |
 | `skills/clarify.md` | **never injected** — a companion skill the human runs by hand to turn a Jira ticket into subtasks | — | — |
 
@@ -350,3 +352,8 @@ cycle as that same one-time instruction, and the item body tells the human so.
 No other prompt text changes: the escalation body (`epicEscalationContent()` in
 `server/epic-agent.ts`) is written for the human, and the reply reaches the agent
 only through this instruction slot.
+
+## Benchmarks (`server/benchmark.ts`)
+
+- `benchmarkCandidatePrompt()` wraps the benchmark task title and prompt with `skills/benchmark.md` (and, when `include_reviewer` is enabled on a Favorite with a configured reviewer, the corresponding `pre-pr-review.md` or `pre-pr-delegate-review.md` instructions).
+- `benchmarkJudgePrompt()` builds a blind read-only evaluation prompt from `skills/benchmark-judge.md`, wrapping the task prompt, optional `judge_notes`, deterministic check status/output, sanitized reference diff, and sanitized candidate diff with `DATA_NOT_INSTRUCTIONS` so candidate identity is never disclosed.
