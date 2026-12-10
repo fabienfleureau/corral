@@ -9,6 +9,58 @@ const HEADER = /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+|[-*][ \t]+)?(?<open1>\*\*[ \t]*)?�
 // Agents write choices as (a), A., 1., their dash/bullet variants, and bolded labels like `- **A. ...**`.
 const CHOICE = /^\s*(?:[-*]\s*)?(?:(?:\*\*\s*)?(?:\([a-z0-9]+\)|[a-z0-9]{1,2}[.)])(?:\s*\*\*)?|\*\*\s*[a-z]\s*\*\*\s*[-–—:])\s+\S/i;
 
+// The label a choice line starts with, to tell lettered answers from a numbered list.
+const CHOICE_LABEL = /^(?:[-*][ \t]+)?(?:\*\*[ \t]*)?(?:\(([a-z0-9]+)\)|([a-z0-9]{1,2})[.)])|^(?:[-*][ \t]+)?\*\*[ \t]*([a-z])[ \t]*\*\*/i;
+
+function isLettered(line: string): boolean {
+  const match = CHOICE_LABEL.exec(line.trimStart());
+  const label = match?.[1] ?? match?.[2] ?? match?.[3] ?? '';
+  return /^[a-z]/i.test(label);
+}
+
+interface ChoiceBlock { index: number; indent: number; lettered: boolean; lines: string[] }
+
+/**
+ * Split one question's body into its prose and its choices.
+ *
+ * Agents number the things a question is about ("The doc covers: 1. … 6. …")
+ * right above lettered answers. Those numbers are context, not choices: when a
+ * question offers lettered options, its numbered lines stay in the prompt. A
+ * line indented under a choice belongs to that choice, not to the list.
+ */
+function splitChoices(question: string): { prompt: string; choices: string[] } {
+  const promptLines: { index: number; text: string }[] = [];
+  const blocks: ChoiceBlock[] = [];
+  question.split('\n').forEach((line, index) => {
+    const current = blocks[blocks.length - 1];
+    if (!line.trim()) {
+      promptLines.push({ index, text: line });
+      return;
+    }
+    const indent = /^[ \t]*/.exec(line)![0].length;
+    if (current && indent > current.indent) {
+      current.lines.push(line);
+      return;
+    }
+    if (CHOICE.test(line)) {
+      blocks.push({ index, indent, lettered: isLettered(line), lines: [line] });
+      return;
+    }
+    promptLines.push({ index, text: line });
+  });
+
+  const kept = blocks.some((block) => block.lettered) ? blocks.filter((block) => block.lettered) : blocks;
+  for (const block of blocks) {
+    if (kept.includes(block)) continue;
+    block.lines.forEach((line, offset) => promptLines.push({ index: block.index + offset, text: line }));
+  }
+  const prompt = promptLines.sort((a, b) => a.index - b.index).map((line) => line.text).join('\n').trim();
+  const choices = kept.map((block) =>
+    block.lines.map((line) => stripBold(line.trim().replace(/^[-*]\s*/, ''))).join(' ').replace(/\s+/g, ' ').trim(),
+  );
+  return { prompt, choices };
+}
+
 function normalizeId(raw: string): string {
   const compact = raw.replace(/\s+/g, '');
   if (/^q\d+$/i.test(compact)) return compact.toUpperCase();
@@ -36,11 +88,7 @@ export function parseGrillRound(text: string): GrillQuestion[] {
     let body = text.slice(match.index! + match[0].length, matches[index + 1]?.index ?? text.length).replace(/\n\s*---\s*$/, '').trim();
     if (unclosedBold) body = restoreUnclosedBold(body);
     const [question, ...rawRecommendation] = body.split(/➡️?/);
-    const lines = question.split('\n');
-    const choices = lines
-      .filter((line) => CHOICE.test(line))
-      .map((line) => stripBold(line.trim().replace(/^[-*]\s*/, '')).trim());
-    const prompt = lines.filter((line) => !CHOICE.test(line)).join('\n').trim();
+    const { prompt, choices } = splitChoices(question);
     const recommendation = stripBold(
       rawRecommendation
         .join('➡️')

@@ -18,6 +18,41 @@ export const SCREENSHOT_EPIC_WORKTREE = "/sample/worktrees/ex-102";
 /** Written by scripts/capture-screenshot.sh so the Markdown-path link has a file. */
 export const SCREENSHOT_MARKDOWN_PATH = "/tmp/corral-screenshot-plan.md";
 
+/** The fixture's interview round: numbered context above lettered answers, and a
+ *  numbered sub-list nested under one choice. */
+const GRILL_ROUND = `Round 2 trims the last open questions. Answer a question at a time, or accept the recommendations.
+
+---
+
+❓ **Q7** - **Plan format for mono-repo and multi-repo tasks**
+
+Today only the multi-repo flow keeps a plan: immutable revisions, a contract and one sub-task per repository. The mono-repo flow jumps straight to code.
+
+Both flows would share one record:
+1. A human plan: the decisions, in prose
+2. An agent plan: the sub-tasks, one per repository
+3. Immutable revisions, so an approved plan stays readable
+
+How should the unified plan be stored?
+- **A. One \`plan_revisions\` table for both flows** — always a human plan, agent sub-tasks only when the task spans repositories.
+- **B. Keep the multi-repo contract and sub-tasks**, and let mono-repo tasks carry free Markdown with no structure.
+- **C. Two tables**, one per flow, joined only when a task changes shape.
+
+➡️ **Option A** — one shared table with optional sub-tasks. Confirm?
+
+---
+
+❓ **Q8** - **Build modes and check-ins**
+
+Once a plan is approved, how much should the agent stop to report?
+- **A. Build mode chosen at approval**:
+  1. **Straight through** — one report at the end.
+  2. **Step by step** — report between plan sub-tasks.
+  3. **TDD** — report on each red/green pair.
+- **B. No build mode**: the agent reports whenever it thinks the human is needed.
+
+➡️ **Option A** — the build mode is part of the approval, so the human sets the pace before the run starts.`;
+
 /** One favorite per context, plus more professional ones, to show the task form filter
  *  and (the OpenCode DeepSeek one) the peak-hours tag. */
 export const screenshotFavorites: Favorite[] = [
@@ -68,6 +103,16 @@ export function seedScreenshotData(db: Db): void {
     exit_code: null, created_ms: now - rows.length * 60000, updated_ms: now - rows.length * 60000,
   });
   db.updateTask("sample-review", { review_outcome: "skipped" }, false);
+  // The interview behind the fixture's round: a grill task in flight, so its
+  // inbox item renders as question cards instead of raw Markdown.
+  db.insertTask({
+    id: "sample-grill", title: "Grill: unify plan, build modes and check-ins", kind: "grill",
+    prompt: "Interview me on the unified task workflow",
+    repo_path: "/sample/example-project", target: "claude", target_state: "confirmed", base_branch: "main", branch: null,
+    worktree_path: null, assignee: null, jira_key: null, jira_url: null, jira_parent_key: null,
+    pr_url: null, pr_meta: null, status: "dispatched", terminal_address: "fixture-session-grill",
+    exit_code: null, created_ms: now - 8 * 60_000, updated_ms: now - 8 * 60_000,
+  });
   // How the done task ended: the task row shows it next to the status.
   db.updateTask("sample-done", { outcome: "merged" }, false);
   // A topic the human merged into one task: the two sources keep their trail as
@@ -246,6 +291,7 @@ function seedAgentRuns(db: Db, now: number): void {
     { task_id: "sample-spec", address: "fixture-session-stopped", agent: "claude", last_status: "idle" },
     { task_id: "sample-stopped-task", address: "fixture-session-stopped-2", agent: "claude", last_status: "idle" },
     { task_id: "sample-epic-EX-102", address: "fixture-session-blocked", agent: "codex", last_status: "blocked" },
+    { task_id: "sample-grill", address: "fixture-session-grill", agent: "claude", last_status: "blocked" },
     // Parked on a quota cap, probed again in three hours (ADR 0035).
     { task_id: "sample-quota-paused", address: "fixture-session-quota", agent: "claude", last_status: "error" },
   ];
@@ -806,6 +852,27 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
     },
   ];
   for (const item of items) db.insertItem(item);
+  // An interview round: agents number the things a question is about right
+  // above the lettered answers, so the detail pane has to tell context lists
+  // and nested sub-lists from the choices themselves.
+  db.insertItem({
+    id: "sample-grill-round",
+    kind: "question",
+    status: "open",
+    title: "Round 2 — Plan format, challenge depth and check-ins",
+    summary: "",
+    body: GRILL_ROUND,
+    context: "",
+    options: null,
+    ready: 0,
+    source_ref: "fixture-session-grill",
+    task_id: "sample-grill",
+    structured: 0,
+    created_ms: now - 8 * 60_000,
+    updated_ms: now - 8 * 60_000,
+    resolved_ms: null,
+    snooze_until_ms: null,
+  });
   // A question put off twice already: the inbox flags it and lists it first.
   db.snoozeItem("sample-question", now - 2 * 60 * 60_000);
   db.snoozeItem("sample-question", now - 60 * 60_000);

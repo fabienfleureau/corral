@@ -49,7 +49,8 @@ plus a professional and a personal repo, favorites in both contexts, open
 inbox items (a ready PR, a PR needing work, a question snoozed twice, a question
 carrying a saved decision and next step for the focus view), a Jira-imported
 task carrying its ticket link with an open question on it, so the inbox shows
-ticket provenance, a dispatched task whose prompt quotes a local Markdown path,
+ticket provenance, an interview round whose questions list numbered context
+above lettered answers, a dispatched task whose prompt quotes a local Markdown path,
 a dispatched task parked on a temporary provider quota (the paused-on-quota
 badge, ADR 0035),
 and a Pull Requests listing (the human's own PR, a requested review,
@@ -74,7 +75,9 @@ scripts/capture-screenshot.sh "$PWD" "$shot_dir/after.png" /tasks
 ```
 
 Captures go through `scripts/screenshot-page.ts` (Chrome DevTools Protocol), which
-waits for the page to settle instead of firing at load.
+waits for the page to settle instead of firing at load. When the change adds
+fixture data, copy the new `scripts/screenshot-fixture.ts` into the base checkout:
+both captures then render the same rows, while the base still runs its own app code.
 
 A state a navigation cannot produce — a text selection, an open panel — needs a
 prepare expression, which runs before that wait:
