@@ -46,14 +46,17 @@ function makeFakeBackend(handlers: {
       const status = res.status ?? "done";
       sessions.set(address, {
         status,
-        state: status === "blocked" ? "live" : "finished",
+        state: status === "blocked" || status === "working" ? "live" : "finished",
         outcomeText: res.outcomeText ?? "",
       });
-      setTimeout(() => {
-        for (const cb of listeners) {
-          cb({ type: status === "blocked" ? "status" : "finished", address, status, task_id: start.taskId });
-        }
-      }, 10);
+      // "working" simulates a session that never finishes (judge timeout).
+      if (status !== "working") {
+        setTimeout(() => {
+          for (const cb of listeners) {
+            cb({ type: status === "blocked" ? "status" : "finished", address, status, task_id: start.taskId });
+          }
+        }, 10);
+      }
       return {
         address,
         task_id: start.taskId,
@@ -260,5 +263,91 @@ test("markInterruptedOnBoot marks running benchmarks as interrupted without auto
     assert.equal(db.getBenchmarkRun("r-boot")?.status, "interrupted");
   } finally {
     db.close();
+  }
+});
+
+test("retryJudgment re-runs only an errored (timed-out) judge and recomputes the attempt score", async () => {
+  const { dir, baseSha } = initTempGitRepo();
+  const db = new Db(":memory:");
+  try {
+    const suite = db.insertBenchmarkSuite({
+      id: "suite-retry", name: "Retry", description: "",
+      judges: [
+        { label: "J1", harness: "claude", model: "opus" },
+        { label: "J2", harness: "codex", model: "gpt-6.1-sol" },
+      ],
+      default_timeout_ms: 60_000, default_concurrency: 1, runs_per_task: 1,
+      created_ms: Date.now(), updated_ms: Date.now(),
+    });
+    const task = db.insertBenchmarkTask({
+      id: "task-retry", suite_id: suite.id, source_task_id: null,
+      title: "Update index.txt", prompt: "Append world to index.txt",
+      repo_path: dir, base_sha: baseSha, reference_diff: "", pr_url: null,
+      check_command: "grep -q world index.txt", judge_notes: "", attachments: [],
+      created_ms: Date.now(), updated_ms: Date.now(),
+    });
+
+    let hangJudge1 = true;
+    const { backend, starts } = makeFakeBackend({
+      onCandidate: (start) => {
+        writeFileSync(join(start.repoPath, "index.txt"), "hello\nworld\n");
+        return { status: "done", outcomeText: "done" };
+      },
+      onJudge: (start) => {
+        if (start.model === "opus" && hangJudge1) return { status: "working", outcomeText: "" };
+        const scores = start.model === "opus"
+          ? { correctness: 5, completeness: 5, code_quality: 5, tests: 5, rationale: "Exact match" }
+          : { correctness: 4, completeness: 4, code_quality: 4, tests: 4, rationale: "Good" };
+        return { outcomeText: JSON.stringify(scores) };
+      },
+    });
+
+    const runner = new BenchmarkRunner(db, backend, { broadcast() {} }, { reviewers: [] } as unknown as Config, {
+      pollIntervalMs: 10,
+      judgeTimeoutMs: 80,
+    });
+    const run = await runner.startRun(suite.id, {
+      candidates: [{ key: "fav:alpha", label: "Fav Alpha", harness: "claude", model: "sonnet" }],
+      task_ids: [task.id],
+    });
+    await waitForRunDone(db, run.id);
+
+    const attempt = db.listBenchmarkAttempts(run.id)[0];
+    const judgments = db.listBenchmarkJudgments(attempt.id);
+    const errored = judgments.find((j) => j.judge_label === "J1");
+    const ok = judgments.find((j) => j.judge_label === "J2");
+    assert.equal(errored?.status, "errored");
+    assert.equal(errored?.error, "Judge timed out");
+    assert.equal(ok?.status, "ok");
+    assert.equal(attempt.raw_judge_score, 75);
+    assert.equal(attempt.judge_warning, true);
+
+    // Ok judgments and unknown ids cannot be retried.
+    await assert.rejects(() => runner.retryJudgment(run.id, ok!.id), /Only errored judgments/);
+    await assert.rejects(() => runner.retryJudgment(run.id, "no-such-judgment"), /not found/);
+
+    // Retry after the judge recovers: only that judge re-runs (one new judge
+    // session), the ok judgment is kept as-is, and the score is recomputed.
+    const judgeStartsBefore = starts.filter((s) => s.name?.startsWith("bench-judge-")).length;
+    hangJudge1 = false;
+    await runner.retryJudgment(run.id, errored!.id);
+    const judgeStartsAfter = starts.filter((s) => s.name?.startsWith("bench-judge-")).length;
+    assert.equal(judgeStartsAfter, judgeStartsBefore + 1);
+
+    const after = db.listBenchmarkJudgments(attempt.id);
+    assert.equal(after.length, 2);
+    const retried = after.find((j) => j.judge_label === "J1");
+    assert.equal(retried?.status, "ok");
+    assert.equal(retried?.score, 100);
+    assert.equal(retried?.error, null);
+    assert.equal(after.find((j) => j.judge_label === "J2")?.id, ok?.id);
+
+    const updated = db.getBenchmarkAttempt(attempt.id)!;
+    assert.equal(updated.raw_judge_score, 87.5);
+    assert.equal(updated.composite_score, 87.5);
+    assert.equal(updated.judge_warning, false);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

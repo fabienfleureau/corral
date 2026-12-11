@@ -1940,4 +1940,13 @@ export class Db {
   deleteBenchmarkJudgmentsForAttempt(attemptId: string): void {
     this.stmt(`DELETE FROM benchmark_judgments WHERE attempt_id = ?`).run(attemptId);
   }
+
+  getBenchmarkJudgment(id: string): BenchmarkJudgment | null {
+    const row = this.stmt(`SELECT * FROM benchmark_judgments WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapBenchmarkJudgment(row) : null;
+  }
+
+  deleteBenchmarkJudgment(id: string): boolean {
+    return this.stmt(`DELETE FROM benchmark_judgments WHERE id = ?`).run(id).changes > 0;
+  }
 }

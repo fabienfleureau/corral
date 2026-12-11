@@ -121,6 +121,35 @@ test("Benchmark HTTP API: suites, pin-task snapshot, synthetic tasks, repo setti
     assert.equal(boardRes.status, 200);
     assert.equal(boardRes.data.tasks.length, 1);
     assert.equal(boardRes.data.rows.length, 0);
+
+    // 5. Judge retry route: unknown judgment 404, ok judgment 400.
+    const now = Date.now();
+    db.insertBenchmarkRun({
+      id: "run-retry", suite_id: suiteId, status: "completed", candidates: [],
+      task_ids: [pinRes.data.id], runs_per_task: 1, timeout_ms: 60_000, concurrency: 1,
+      include_reviewer: false, pause_on_quota: true, judges: [],
+      created_ms: now, started_ms: now, finished_ms: now, error: null,
+    });
+    db.insertBenchmarkAttempt({
+      id: "attempt-retry", run_id: "run-retry", task_id: pinRes.data.id,
+      candidate_key: "c1", candidate_label: "C1", candidate: { key: "c1", label: "C1", harness: "claude" },
+      repeat_index: 0, status: "completed", session_address: null, candidate_diff: "diff",
+      check_status: "pass", check_exit_code: 0, check_output: "", raw_judge_score: 80,
+      composite_score: 80, disagreement: false, judge_warning: false, duration_ms: 1,
+      input_tokens: null, output_tokens: null, cost_usd: null, error: null,
+      created_ms: now, started_ms: now, finished_ms: now,
+    });
+    db.insertBenchmarkJudgment({
+      id: "judgment-ok", attempt_id: "attempt-retry", judge_index: 0, judge_label: "J1",
+      judge: { label: "J1", harness: "claude" }, status: "ok", correctness: 4, completeness: 4,
+      code_quality: 4, tests: 4, score: 80, rationale: "ok", raw_output: "", error: null,
+      duration_ms: 1, created_ms: now,
+    });
+    const missing = await req("POST", "/api/benchmarks/runs/run-retry/judgments/nope/retry");
+    assert.equal(missing.status, 404);
+    const notErrored = await req("POST", "/api/benchmarks/runs/run-retry/judgments/judgment-ok/retry");
+    assert.equal(notErrored.status, 400);
+    assert.match(notErrored.data.error, /Only errored judgments/);
   } finally {
     server.close();
     db.close();

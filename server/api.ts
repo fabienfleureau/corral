@@ -2745,6 +2745,15 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     }
   });
 
+  on("POST", "/api/benchmarks/runs/:id/judgments/:judgment_id/retry", async (_req, res, { params }) => {
+    try {
+      json(res, 200, await getBenchmarks().retryJudgment(params.id, params.judgment_id));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      json(res, msg.includes("not found") ? 404 : 400, { error: msg });
+    }
+  });
+
   on("DELETE", "/api/benchmarks/runs/:id", (_req, res, { params }) => {
     const ok = state.db.deleteBenchmarkRun(params.id);
     if (!ok) return json(res, 404, { error: "Benchmark run not found" });
