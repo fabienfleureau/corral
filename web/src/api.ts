@@ -505,6 +505,8 @@ export const api = {
     post<import("./types").BenchmarkRun>(`/api/benchmarks/runs/${id}/resume`),
   rejudgeBenchmarkRun: (id: string, input: { attempt_id?: string; use_suite_judges?: boolean } = {}): Promise<import("./types").BenchmarkRun> =>
     post<import("./types").BenchmarkRun>(`/api/benchmarks/runs/${id}/rejudge`, input),
+  retryBenchmarkJudgment: (runId: string, judgmentId: string): Promise<import("./types").BenchmarkRun> =>
+    post<import("./types").BenchmarkRun>(`/api/benchmarks/runs/${runId}/judgments/${judgmentId}/retry`),
   deleteBenchmarkRun: (id: string): Promise<{ ok: boolean }> =>
     request<{ ok: boolean }>(`/api/benchmarks/runs/${id}`, "DELETE"),
   getBenchmarkLeaderboard: (suiteId: string, runId?: string | null): Promise<import("./types").BenchmarkLeaderboard> =>

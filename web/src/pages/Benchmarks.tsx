@@ -1193,6 +1193,8 @@ function AttemptDetailDialog({
   const [judgments, setJudgments] = useState<BenchmarkJudgment[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState<string | null>(null);
 
   const runContaining = useMemo(
     () => runs.find((r) => (r.attempts ?? []).some((a) => a.id === attemptId)) ?? null,
@@ -1249,6 +1251,23 @@ function AttemptDetailDialog({
     }
   };
 
+  const retryJudge = async (judgmentId: string) => {
+    if (!runContaining) return;
+    setRetryingId(judgmentId);
+    setRetryError(null);
+    try {
+      await api.retryBenchmarkJudgment(runContaining.id, judgmentId);
+      await loadDetail();
+      onRejudged();
+    } catch (err: unknown) {
+      setRetryError(errText(err));
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
+  const canRetryJudge = runContaining?.status !== "running";
+
   return (
     <dialog
       ref={dialogRef}
@@ -1286,6 +1305,7 @@ function AttemptDetailDialog({
             <section>
               <h2 className="panel-title">Judgments ({judgments.length})</h2>
               {judgments.length === 0 ? <p className="muted">No judgments recorded.</p> : null}
+              {retryError ? <div className="inline-error" role="alert">{retryError}</div> : null}
               <div className="bench-judgments-list">
                 {judgments.map((j) => (
                   <article key={j.id} className="panel-form bench-judgment-card">
@@ -1294,7 +1314,17 @@ function AttemptDetailDialog({
                       {j.status === "ok" ? (
                         <span className="bench-score-pill">{j.score?.toFixed(1)}</span>
                       ) : (
-                        <span className="badge bench-badge-fail">Errored: {j.error}</span>
+                        <>
+                          <span className="badge bench-badge-fail">Errored: {j.error}</span>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => void retryJudge(j.id)}
+                            disabled={!canRetryJudge || retryingId !== null || busy}
+                          >
+                            {retryingId === j.id ? "Retrying…" : "Retry judge"}
+                          </button>
+                        </>
                       )}
                     </div>
                     {j.status === "ok" ? (

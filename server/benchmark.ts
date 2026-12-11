@@ -325,6 +325,49 @@ export class BenchmarkRunner {
     return this.db.getBenchmarkRun(runId)!;
   }
 
+  /**
+   * Retry one errored judgment (e.g. "Judge timed out") with its original
+   * judge conf, leaving ok judgments untouched. This is the cheap path
+   * compared to rejudgeRun, which re-scores every judge on the attempt.
+   */
+  async retryJudgment(runId: string, judgmentId: string): Promise<BenchmarkRun> {
+    const run = this.db.getBenchmarkRun(runId);
+    if (!run) throw new Error("Benchmark run not found");
+    if (run.status === "running") throw new Error("Wait for the run to finish before retrying a judge");
+
+    const judgment = this.db.getBenchmarkJudgment(judgmentId);
+    const attempt = judgment ? this.db.getBenchmarkAttempt(judgment.attempt_id) : null;
+    if (!judgment || !attempt || attempt.run_id !== runId) {
+      throw new Error("Benchmark judgment not found");
+    }
+    if (judgment.status !== "errored") throw new Error("Only errored judgments can be retried");
+    if (["pending", "running", "judging"].includes(attempt.status)) {
+      throw new Error(`Cannot retry a judge on an attempt in "${attempt.status}" state`);
+    }
+    const task = this.db.getBenchmarkTask(attempt.task_id);
+    if (!task) throw new Error("Benchmark task no longer exists");
+
+    const prompt = benchmarkJudgePrompt({
+      title: task.title,
+      prompt: task.prompt,
+      judgeNotes: task.judge_notes,
+      checkStatus: attempt.check_status,
+      checkOutput: attempt.check_output,
+      referenceDiff: task.reference_diff,
+      candidateDiff: attempt.candidate_diff,
+    });
+    const fresh = await this.runSingleJudge(attempt.id, judgment.judge_index, judgment.judge, prompt);
+    this.db.deleteBenchmarkJudgment(judgment.id);
+    this.db.insertBenchmarkJudgment(fresh);
+
+    const judgments = this.db.listBenchmarkJudgments(attempt.id);
+    const agg = aggregateAttemptScore(judgments, attempt.check_status, !attempt.candidate_diff.trim());
+    this.db.updateBenchmarkAttempt(attempt.id, agg);
+
+    this.broadcastRun(runId);
+    return this.db.getBenchmarkRun(runId)!;
+  }
+
   leaderboard(suiteId: string, runId: string | null = null): BenchmarkLeaderboard {
     const suite = this.db.getBenchmarkSuite(suiteId);
     if (!suite) throw new Error("Benchmark suite not found");

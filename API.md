@@ -278,5 +278,6 @@ Returns local progression: `xp`, `level`, `levelXp`, `nextLevelXp`, `tasks`, and
 - `POST /api/benchmarks/runs/:id/cancel` → `BenchmarkRun`.
 - `POST /api/benchmarks/runs/:id/resume` → `BenchmarkRun`.
 - `POST /api/benchmarks/runs/:id/rejudge` `{attempt_id?, use_suite_judges?}` → `BenchmarkRun`.
+- `POST /api/benchmarks/runs/:id/judgments/:judgment_id/retry` → `BenchmarkRun`. Retries one errored judgment (e.g. `Judge timed out`) with its original judge conf; ok judgments are kept and the attempt score is recomputed.
 - `DELETE /api/benchmarks/runs/:id` → `{ok: true}`.
 - `GET /api/benchmarks/suites/:id/leaderboard?run_id=...` → `BenchmarkLeaderboard & { markdown: string }`.

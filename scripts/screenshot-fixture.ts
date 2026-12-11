@@ -972,7 +972,8 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
         raw_judge_score: raw,
         composite_score: comp,
         disagreement: dis,
-        judge_warning: false,
+        // First attempt carries a timed-out judge so captures show its retry.
+        judge_warning: idx === 0,
         duration_ms: dur,
         input_tokens: 18_000,
         output_tokens: 2_400,
@@ -983,21 +984,22 @@ export function seedInboxItems(db: Db, now = Date.UTC(2025, 0, 15, 12)): void {
         finished_ms: now - 1_800_000 + idx * 1000 + dur,
       });
       judges.forEach((j, ji) => {
+        const timedOut = idx === 0 && ji === 1;
         db.insertBenchmarkJudgment({
           id: `bench-judg-${idx + 1}-${ji + 1}`,
           attempt_id: attemptId,
           judge_index: ji,
           judge_label: j.label,
           judge: j,
-          status: "ok",
-          correctness: 4.5,
-          completeness: 4,
-          code_quality: 4.5,
-          tests: check === "pass" ? 4.5 : 3,
-          score: dis ? (ji === 0 ? raw + 12 : raw - 12) : raw,
-          rationale: "Clean change addressing the prompt requirements.",
+          status: timedOut ? "errored" : "ok",
+          correctness: timedOut ? null : 4.5,
+          completeness: timedOut ? null : 4,
+          code_quality: timedOut ? null : 4.5,
+          tests: timedOut ? null : check === "pass" ? 4.5 : 3,
+          score: timedOut ? null : dis ? (ji === 0 ? raw + 12 : raw - 12) : raw,
+          rationale: timedOut ? "" : "Clean change addressing the prompt requirements.",
           raw_output: "{}",
-          error: null,
+          error: timedOut ? "Judge timed out" : null,
           duration_ms: 4_200,
           created_ms: now - 1_200_000,
         });
