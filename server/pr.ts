@@ -20,6 +20,7 @@ import { cleanupFinishedTask, cleanupTerminalWorktrees } from "./worktree-cleanu
 import { classifyPrTriage, formatTriageSummary, type PrTriage } from "./pr-triage.ts";
 import { claimWarnings, type ClaimId } from "./claim-check.ts";
 import { findRecurrence, formatCheckRecurrence, observeHead, type PrCheckRecurrence, type PrHeadChecks, type PrObservedCheck } from "./pr-ci-recurrence.ts";
+import { syncMultiRepoParent } from "./workflow.ts";
 
 export interface PrThread {
   /** Stable id (GraphQL thread id, or GitLab discussion id) for dedupe. */
@@ -705,12 +706,14 @@ export function completeTask(db: Db, hub: Hub, taskId: string, outcome: TaskOutc
   if (!current) return;
   const finish = current.status !== "done" && current.status !== "archived";
   if (!finish && current.outcome === outcome) return;
-  db.updateTask(taskId, finish ? { status: "done", outcome } : { outcome }, finish);
+  db.updateTask(taskId, finish ? { status: "done", outcome, ...(current.stage ? { stage: "done" as const } : {}) } : { outcome }, finish);
   if (finish) {
     db.recordMetric("task.done", taskId, { how, outcome });
     logTaskEvent(db, taskId, "pr", message, data);
   }
-  hub.broadcast("task.updated", db.getTask(taskId));
+  const updated = db.getTask(taskId);
+  hub.broadcast("task.updated", updated);
+  syncMultiRepoParent(db, hub, updated);
 }
 
 function patchMeta(db: Db, taskId: string, patch: PrMeta, touch = true): void {

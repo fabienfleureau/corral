@@ -43,6 +43,7 @@ import type { Item, Task, TaskSpec } from "./types.ts";
 import { reviewReportedDone } from "./review-outcome.ts";
 import { pullUrlForRemotes } from "./repo-match.ts";
 import { gitRemoteUrls } from "./repos.ts";
+import { syncMultiRepoParent } from "./workflow.ts";
 
 /** Task kinds a reported PR link may attach to (see linkReportedPr). */
 const LINKABLE_KINDS = new Set(["grill", "ops", "analysis", "spec"]);
@@ -796,6 +797,7 @@ export class CaptureEngine {
         if (current && (current.status === "dispatched" || current.status === "open") && !held) {
           this.db.updateTask(task.id, {
             status: "done",
+            ...(current.stage ? { stage: "done" as const } : {}),
             exit_code: e.exit_code ?? null,
             ...(pr?.state === "CLOSED" ? { outcome: "closed" as const } : doneReported(current) && !pr ? { outcome: "reported" as const } : {}),
           });
@@ -807,7 +809,9 @@ export class CaptureEngine {
           session: e.address,
           ...(held ? { pr: pr?.url } : {}),
         });
-        this.hub.broadcast("task.updated", this.db.getTask(task.id));
+        const updatedTask = this.db.getTask(task.id);
+        this.hub.broadcast("task.updated", updatedTask);
+        if (!held) syncMultiRepoParent(this.db, this.hub, updatedTask);
         // Release the worktree only after the PR lookup had a chance to
         // attach an open PR item to the task.
         void cleanupFinishedTask(this.db, this.backend, task.id, { hub: this.hub, reason: "session-finished" });
@@ -869,7 +873,7 @@ export class CaptureEngine {
         const hold = itemKind === "pr" && task.status !== "done" && task.status !== "archived";
         this.db.updateTask(task.id, task.status === "archived" || hold
           ? { handoff }
-          : { status: "done", handoff, ...(task.status === "done" ? {} : { outcome: "reported" as const }) });
+          : { status: "done", handoff, ...(task.stage ? { stage: "done" as const } : {}), ...(task.status === "done" ? {} : { outcome: "reported" as const }) });
         if (hold) noteDoneReport(this.db, task.id);
         // What the report claims stays on record so the PR sync can test it
         // against the checks and changed paths (claim-check.ts).
@@ -884,7 +888,9 @@ export class CaptureEngine {
           item_kind: itemKind,
           ...(hold ? { held: "until the PR merges or closes" } : {}),
         });
-        this.hub.broadcast("task.updated", this.db.getTask(task.id));
+        const updatedTask = this.db.getTask(task.id);
+        this.hub.broadcast("task.updated", updatedTask);
+        if (!hold) syncMultiRepoParent(this.db, this.hub, updatedTask);
       }
     }
 
@@ -1094,7 +1100,7 @@ export class CaptureEngine {
       this.retrySentAt.delete(task.terminal_address);
     }
     const prevSpec = readSpec(task);
-    if (prevSpec?.children?.length) {
+    if (prevSpec?.children?.length || prevSpec?.approved_at_ms) {
       throw new PlanConflictError("this plan was already approved", {
         currentRevisionId: prevSpec.revision_id ?? null,
         currentVersion: prevSpec.version ?? null,
@@ -1110,19 +1116,26 @@ export class CaptureEngine {
       task_id: taskId,
       version,
       title,
+      human_plan: spec.human_plan ?? "",
+      agent_plan: spec.agent_plan ?? [],
       contract: spec.contract,
       subtasks: spec.subtasks,
       markdown: body,
       created_ms: now,
     });
     const storedSpec: TaskSpec = {
+      ...(spec.human_plan ? { human_plan: spec.human_plan } : {}),
+      ...(spec.agent_plan?.length ? { agent_plan: spec.agent_plan } : {}),
       contract: spec.contract,
       subtasks: spec.subtasks,
       revision_id: revisionId,
       version,
     };
-    this.db.updateTask(taskId, { spec: JSON.stringify(storedSpec) });
-    logTaskEvent(this.db, taskId, "session", `Agent proposed plan v${version}: ${spec.subtasks.length} sub-tasks`, {
+    this.db.updateTask(taskId, { spec: JSON.stringify(storedSpec), stage: "awaiting_approval" });
+    const detail = spec.subtasks.length > 0
+      ? `Agent proposed plan v${version}: ${spec.subtasks.length} sub-tasks`
+      : `Agent proposed plan v${version}${spec.agent_plan?.length ? `: ${spec.agent_plan.length} steps` : ""}`;
+    logTaskEvent(this.db, taskId, "session", detail, {
       revision_id: revisionId,
       version,
       repos: spec.subtasks.map((s) => s.repo),

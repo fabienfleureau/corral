@@ -6453,3 +6453,34 @@ dialog::backdrop {
   color: var(--ok-ink);
   border-color: color-mix(in srgb, var(--ok-ink) 35%, transparent);
 }
+
+.plan-agent-list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plan-agent-verify {
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.plan-approve-overrides {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-approve-overrides select,
+.plan-approve-overrides input {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  max-width: 150px;
+}

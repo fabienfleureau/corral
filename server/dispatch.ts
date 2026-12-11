@@ -176,6 +176,7 @@ export function questionConvention(
       ? "a git worktree: commit documentation changes and open a PR after the interview"
       : "the working folder: write documentation changes there, without a commit or PR")
     .replaceAll("{task_id}", task.id)
+    .replaceAll("{workspace_mode}", effectiveWorkspaceMode(task))
     .replaceAll("{corral_url}", `http://${cfg.host}:${cfg.port}`)
     .replaceAll("{corral_token}", cfg.token)
     .replaceAll("{pr_url}", task.pr_url ?? "");
@@ -492,4 +493,226 @@ export async function dispatchTask(
   }
 
   return { address: session.address, worktreePath: session.cwd, branch: noBranch ? "" : branch };
+}
+
+/**
+ * Start a fresh Building (or Docs) execution session on demand when transitioning
+ * from Agreement or AwaitingApproval (ADR 0042 Q6). Seeds the prompt with any
+ * confirmed Agreement and approved Plan, creates a worktree in `repo` mode, and
+ * allows overriding harness/agent/model/reasoning/review at transition time.
+ */
+export async function startBuildingSession(
+  db: Db,
+  cfg: Config,
+  backend: WorkerBackend,
+  hub: { broadcast: (event: string, data: unknown) => void },
+  task: Task,
+  opts: {
+    mode?: "build" | "docs";
+    target?: string;
+    agent?: string | null;
+    model?: string | null;
+    reasoning?: string | null;
+    review?: string | null;
+    jira?: JiraTransitionGateway | null;
+  } = {},
+): Promise<DispatchResult> {
+  const target = (opts.target ?? task.target ?? "").trim();
+  if (!target) throw new Error("target required (claude|codex|opencode)");
+  if (!task.repo_path?.trim()) throw new Error("task has no repo_path");
+  const mode = opts.mode ?? "build";
+  const workspaceMode = effectiveWorkspaceMode(task, db);
+  const useWorktree = workspaceMode === "repo";
+  if (useWorktree) {
+    try {
+      gitToplevel(task.repo_path);
+    } catch {
+      throw new Error(`not a git repository: ${task.repo_path}`);
+    }
+  } else if (!isDirectory(task.repo_path)) {
+    throw new Error(`not a directory: ${task.repo_path}`);
+  }
+
+  const read = (name: string, fallback: string): string => readSkill(cfg, name, fallback);
+  const agreement = db.getLatestTaskAgreement(task.id);
+  const planRev = db.getLatestPlanRevision(task.id);
+
+  const sections: string[] = [];
+  const fromJira = Boolean(task.jira_url || task.jira_key || task.epic_id);
+  if (fromJira) sections.push(DATA_NOT_INSTRUCTIONS);
+  const taskContext = [...new Set([task.title.trim(), task.prompt.trim()].filter(Boolean))];
+  if (task.jira_url) taskContext.push(`Jira: ${task.jira_url}`);
+  if (taskContext.length) sections.push(taskContext.join("\n\n"));
+
+  const extraBlocks = [contractBlock(db, task), epicContext(db, task), epicBlock(cfg, task)].filter(Boolean);
+  if (extraBlocks.length) sections.push(extraBlocks.join("\n\n"));
+
+  if (agreement) {
+    const decLines = agreement.decisions.map((d) => `- **${d.domain}:** ${d.summary} _(${d.decided_by})_`);
+    sections.push([
+      `## Confirmed Agreement (v${agreement.version}): ${agreement.headline}`,
+      ...(decLines.length ? ["", "### Decisions", ...decLines] : []),
+      ...(agreement.out_of_scope.trim() ? ["", "### Out of scope", agreement.out_of_scope.trim()] : []),
+      ...(agreement.risks.trim() ? ["", "### Risks", agreement.risks.trim()] : []),
+    ].join("\n"));
+  }
+
+  if (planRev) {
+    const planLines = [`## Approved Plan (v${planRev.version}): ${planRev.title}`];
+    if (planRev.human_plan?.trim()) planLines.push("", planRev.human_plan.trim());
+    if (planRev.agent_plan?.length) {
+      planLines.push("", "### Execution steps (`agent_plan`)");
+      planRev.agent_plan.forEach((s, i) => {
+        planLines.push(`${i + 1}. ${s.step}${s.verify ? ` (Verify: ${s.verify})` : ""}`);
+      });
+    }
+    sections.push(planLines.join("\n"));
+  }
+
+  const agent = opts.agent === undefined ? task.agent ?? null : opts.agent;
+  const model = opts.model === undefined ? task.model ?? null : opts.model;
+  const reasoning = opts.reasoning === undefined ? task.reasoning ?? null : opts.reasoning;
+
+  let reviewCommand: string | null = null;
+  let reviewAgent: { name: string; baseBranch: string } | null = null;
+  let delegates: WorkerDelegate[] | undefined;
+  let frozenReview: string | null = null;
+  if (useWorktree && opts.review) {
+    const reviewer = (cfg.reviewers ?? []).find((r) => r.name === opts.review);
+    if (!reviewer) throw new Error(`unknown reviewer: ${opts.review}`);
+    const conflict = delegateConflict(reviewer, target, agent);
+    if (conflict) throw new Error(conflict);
+    if (isDelegateReviewer(reviewer)) {
+      const rName = delegateAgentName(reviewer);
+      const baseRef = await delegateBaseRef(task.repo_path, task.base_branch);
+      reviewAgent = { name: rName, baseBranch: baseRef };
+      delegates = [{ name: rName, harness: reviewer.delegate, prompt: readSkill(cfg, "ocr-delegate.md", OCR_DELEGATE_FALLBACK) }];
+      frozenReview = reviewSummary(reviewer);
+    } else {
+      const baseBranch = task.base_branch?.trim() || await defaultBranchName(task.repo_path);
+      reviewCommand = reviewer.command.replaceAll("{base_branch}", () => baseBranch ?? "");
+      frozenReview = reviewCommand;
+    }
+  }
+
+  const conventionParts = useWorktree
+    ? [
+        mode === "docs"
+          ? "Documentation mode: write/update the agreed documentation in this git worktree, commit, push, and open a PR."
+          : "",
+        read("question-report.md", "When you need the human, ask clearly and wait. Do not guess."),
+        read("pr-loop.md", ""),
+      ]
+    : [read("ops.md", "Do the task in this folder. No branch, no commit, no PR. Report what you did to Corral.")];
+
+  if (useWorktree && reviewCommand) {
+    conventionParts.push(read("pre-pr-review.md", "").replaceAll("{review_command}", () => reviewCommand));
+  } else if (useWorktree && reviewAgent) {
+    const fallback = "Before opening the PR/MR, send your changes to the `{review_agent}` sub-agent for review with `sys_session_send`. Fix each finding or say why you decline it.";
+    conventionParts.push(
+      read("pre-pr-delegate-review.md", fallback)
+        .replaceAll("{review_agent}", () => reviewAgent.name)
+        .replaceAll("{base_branch}", () => reviewAgent.baseBranch),
+    );
+  }
+
+  const convention = conventionParts.filter(Boolean).join("\n\n---\n\n")
+    .replaceAll("{task_id}", task.id)
+    .replaceAll("{corral_url}", `http://${cfg.host}:${cfg.port}`)
+    .replaceAll("{corral_token}", cfg.token)
+    .replaceAll("{pr_url}", task.pr_url ?? "");
+
+  const fullPrompt = `${sections.filter(Boolean).join("\n\n")}\n\n---\n${convention}`;
+  const attachments = db.taskAttachmentFiles(task.id);
+  const originalBranch = task.branch ?? branchName(task);
+  let branch = originalBranch;
+  const name = task.title.trim() ? `corral-${slugify(task.title, 24)}` : null;
+
+  let session: WorkerSession;
+  const base = useWorktree ? await worktreeBase(task.repo_path, task.base_branch) : null;
+  for (let attempt = 0; ; attempt++) {
+    if (!useWorktree && target === "claude") trustClaudeWorkspace(task.repo_path);
+    if (useWorktree && target === "claude") {
+      trustClaudeWorkspace(`${task.repo_path}-worktrees/${branch}`);
+      trustClaudeWorkspace(`${task.repo_path}-worktrees/${branch.replaceAll("/", "-")}`);
+    }
+    try {
+      session = await backend.start({
+        taskId: task.id,
+        project: db.getRepoByPath(task.repo_path)?.name ?? task.repo_path,
+        name,
+        repoPath: task.repo_path,
+        git: useWorktree ? { branch, base } : null,
+        prompt: fullPrompt,
+        ...(attachments.length ? { attachments } : {}),
+        harness: target,
+        agent,
+        ...(delegates ? { delegates } : {}),
+        model,
+        reasoning,
+        env: {
+          CORRAL_URL: `http://${cfg.host}:${cfg.port}`,
+          CORRAL_TOKEN: cfg.token,
+          CORRAL_TASK_ID: task.id,
+          ...(task.epic_id ? { CORRAL_EPIC_ID: task.epic_id } : {}),
+        },
+      });
+      break;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      if (!useWorktree || attempt >= 3 || !message.startsWith("omnigent POST /v1/sessions -> 400:") ||
+          !message.includes(`worktree creation failed: a branch named '${branch}' already exists; choose a different branch name`)) throw err;
+      branch = `${originalBranch}-${randomBytes(4).toString("hex")}`;
+    }
+  }
+
+  db.updateTask(task.id, {
+    status: "dispatched",
+    stage: "building",
+    workspace_mode: workspaceMode,
+    target,
+    target_state: "confirmed",
+    agent,
+    model,
+    reasoning,
+    branch: useWorktree ? branch : null,
+    worktree_path: useWorktree && session.cwd ? session.cwd : null,
+    terminal_address: session.address,
+    review: frozenReview,
+  });
+  db.upsertTerminal({
+    address: session.address,
+    task_id: task.id,
+    name: session.name ?? name ?? null,
+    agent: target,
+    last_status: session.status,
+    last_turn: session.turn ?? 0,
+    updated_ms: Date.now(),
+  });
+  db.recordMetric("task.dispatched", task.id, {
+    target,
+    address: session.address,
+    worktree: useWorktree,
+    model,
+    reasoning,
+    transition: mode,
+  });
+  logTaskEvent(db, task.id, "prompt", `Started ${mode === "docs" ? "Docs" : "Building"} session on ${target}`, promptData(fullPrompt, {
+    source: mode,
+    harness: target,
+    model,
+    reasoning,
+    agent,
+    branch: useWorktree ? branch : null,
+    worktree: useWorktree && session.cwd ? session.cwd : null,
+    session: session.address,
+  }));
+  const updated = db.getTask(task.id);
+  if (updated) hub.broadcast("task.updated", updated);
+
+  const jira = opts.jira ?? (cfg.jira ? new JiraClient(cfg.jira) : null);
+  if (jira && updated?.jira_key) {
+    void syncJiraStage({ db, gateway: jira, statuses: cfg.jira?.statuses }, updated, "in_progress").catch(() => undefined);
+  }
+  return { address: session.address, worktreePath: session.cwd, branch: useWorktree ? branch : "" };
 }

@@ -214,7 +214,9 @@ test("approve: creates and dispatches one code task per sub-task, completes the 
   }
   assert.deepEqual(children.map((c) => c.terminal_address), ["s1", "s2"]);
   assert.deepEqual(children.map((c) => c.repo_path.split("/").pop()), ["spec", "core"]);
-  assert.equal(db.getTask(task.id)?.status, "done");
+  // ADR 0042 Q13: parent stays in stage "building" until all children reach terminal states.
+  assert.equal(db.getTask(task.id)?.status, "dispatched");
+  assert.equal(db.getTask(task.id)?.stage, "building");
   assert.equal(db.listItems({ kind: "plan" })[0].status, "resolved");
   assert.equal((await call("POST", `/api/tasks/${task.id}/approve-plan`, { revision_id: storedSpec.revision_id })).status, 400, "approval is once");
 
@@ -477,7 +479,8 @@ test("approve: partial dispatch failure keeps failed child open, records dispatc
   assert.equal(dispatch_errors[0].title, "Serve x");
   assert.match(dispatch_errors[0].error, /omnigent down/);
 
-  assert.equal(db.getTask(task.id)?.status, "done");
+  assert.equal(db.getTask(task.id)?.status, "dispatched");
+  assert.equal(db.getTask(task.id)?.stage, "building");
   assert.equal(db.listItems({ kind: "plan" })[0].status, "resolved");
   assert.equal((await call("POST", `/api/tasks/${task.id}/approve-plan`, { revision_id: revId })).status, 400, "approval remains once-only");
 
