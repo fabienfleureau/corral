@@ -6052,8 +6052,11 @@ dialog::backdrop {
 }
 
 .bench-table-wrap {
+  /* The wheel must chain to .page-scroll once the matrix stops scrolling.
+     Containing it here trapped the page: the wrap covers most of the viewport,
+     so with nothing left to scroll inside, the leaderboard page could not be
+     scrolled at all while the pointer was over the matrix. */
   overflow: auto;
-  overscroll-behavior: contain;
   max-inline-size: 100%;
   max-block-size: min(640px, 75vh);
   container-type: inline-size;
