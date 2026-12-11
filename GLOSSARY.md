@@ -2,14 +2,27 @@
 
 **Epic**
 A piece of complex work split into ordered tasks, possibly across several repositories, lasting several days. Mirrors a Jira epic; Jira is its source of truth, and Corral stays in sync with it after creation. Carries a versioned design.
-_Avoid_: Chantier, plan (a plan is the old one-shot output of a spec task).
+_Avoid_: Chantier, plan (a Plan belongs to a Task; an Epic carries a living Design).
 
 **Design**
 The living agreement of an Epic (contract between its repositories, decisions). Versioned: a revision shows which tasks it impacts. Only the current version is reflected in the Jira epic; older versions are history.
 _Avoid_: contract (the contract is one part of a design).
 
 **Task**
-One unit of work inside an Epic, mapped to a Jira ticket and run against one repository.
+The unified unit of work in Corral, targeting a git repository, a multi-repo parent folder, or a plain folder, and moving through composable Stages. A task may stand alone or belong to an Epic (mapped to a Jira ticket).
+_Avoid_: Session (a Session is an omnigent agent run).
+
+**Stage**
+The current phase of a Task's lifecycle: Draft, Interview, Agreement, Planning, Awaiting approval, Building, or Done.
+
+**Agreement**
+The confirmed summary of decisions, excluded scope, and risks produced at the end of an Interview. Serves as the handoff into Planning, documentation writing, or Building.
+
+**Plan**
+A structured, versioned proposal for a Task (human summary and execution steps, plus cross-repo contract and sub-tasks in multi-repo mode) submitted for human approval before Building. Distinct from an Epic's living Design.
+
+**Challenge depth**
+Per-domain rigor setting (Light, Balanced, or Deep across Product, UX/UI, Planning, and Technical) that governs how thoroughly an Interview probes decisions.
 
 **Dependency**
 A "blocked by" relation between two tasks, taken from the Jira issue links. A task is unblocked when the prerequisite's PR is green and ready (or merged, or its ticket is Done in Jira). An unblocked task waits on the Epic page until a human launches it.
