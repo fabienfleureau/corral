@@ -42,6 +42,16 @@ test("Benchmarks CSS section only references defined :root custom properties", (
   );
 });
 
+test("The leaderboard matrix does not swallow wheel scrolling of the page", () => {
+  // The matrix wrap covers most of the viewport. `overscroll-behavior: contain`
+  // kept the wheel inside it, so the benchmarks page could not be scrolled at
+  // all whenever the table had nothing left to scroll.
+  const wrapRule = stylesCss.match(/\n\.bench-table-wrap\s*\{([\s\S]*?)\n\}/);
+  assert.ok(wrapRule, "expected a .bench-table-wrap rule");
+  assert.match(wrapRule[1], /overflow:\s*auto/, "the matrix keeps its own scroll container");
+  assert.doesNotMatch(wrapRule[1], /overscroll-behavior\s*:/, "the wrap must chain wheel scrolling to the page");
+});
+
 test("Benchmarks run and attempt statuses have .status-* styles", () => {
   const statuses = [
     "completed",
