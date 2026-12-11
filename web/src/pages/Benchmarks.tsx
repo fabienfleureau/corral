@@ -796,6 +796,7 @@ function RunsPanel({
           <label className="field">
             <span>Concurrency</span>
             <input type="number" min={1} max={4} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value) || 1)} />
+            <small className="field-note">Fills different harness/model lanes before stacking one</small>
           </label>
         </div>
 

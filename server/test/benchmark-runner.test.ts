@@ -5,8 +5,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Db } from "../db.ts";
-import { BenchmarkRunner } from "../benchmark.ts";
+import { BenchmarkLaneQueue, BenchmarkRunner, benchmarkLaneKey } from "../benchmark.ts";
 import type { Config } from "../config.ts";
+import type { BenchmarkAttempt, BenchmarkCandidateConf } from "../types.ts";
 import type { WorkerBackend, WorkerEvent, WorkerStart } from "../worker.ts";
 
 function initTempGitRepo(): { dir: string; baseSha: string } {
@@ -25,6 +26,10 @@ function initTempGitRepo(): { dir: string; baseSha: string } {
 function makeFakeBackend(handlers: {
   onCandidate: (start: WorkerStart) => { status?: string; outcomeText?: string };
   onJudge?: (start: WorkerStart, callIndex: number) => { status?: string; outcomeText?: string };
+  /** Fired when a session reaches a terminal state, for in-flight accounting. */
+  onFinished?: (start: WorkerStart) => void;
+  /** How long a started session stays open before it finishes (default 10ms). */
+  finishDelayMs?: number;
 }) {
   let seq = 0;
   let judgeCall = 0;
@@ -44,18 +49,22 @@ function makeFakeBackend(handlers: {
         : handlers.onCandidate(start);
 
       const status = res.status ?? "done";
-      sessions.set(address, {
-        status,
-        state: status === "blocked" || status === "working" ? "live" : "finished",
-        outcomeText: res.outcomeText ?? "",
-      });
+      // Live until the finish delay elapses, so the runner's poll cannot see a
+      // session as finished before the backend says it is.
+      sessions.set(address, { status: "working", state: "live", outcomeText: res.outcomeText ?? "" });
       // "working" simulates a session that never finishes (judge timeout).
       if (status !== "working") {
         setTimeout(() => {
+          sessions.set(address, {
+            status,
+            state: status === "blocked" ? "live" : "finished",
+            outcomeText: res.outcomeText ?? "",
+          });
+          handlers.onFinished?.(start);
           for (const cb of listeners) {
             cb({ type: status === "blocked" ? "status" : "finished", address, status, task_id: start.taskId });
           }
-        }, 10);
+        }, handlers.finishDelayMs ?? 10);
       }
       return {
         address,
@@ -346,6 +355,142 @@ test("retryJudgment re-runs only an errored (timed-out) judge and recomputes the
     assert.equal(updated.raw_judge_score, 87.5);
     assert.equal(updated.composite_score, 87.5);
     assert.equal(updated.judge_warning, false);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function fakeAttempt(id: string, harness: string, model: string | null): BenchmarkAttempt {
+  const candidate: BenchmarkCandidateConf = { key: id, label: id, harness, model };
+  return { id, candidate } as unknown as BenchmarkAttempt;
+}
+
+test("benchmarkLaneKey groups a harness, its provider and its model", () => {
+  // Same harness, provider and model share one rate-limit lane.
+  assert.equal(
+    benchmarkLaneKey({ harness: "opencode", model: "anthropic/claude-sonnet" }),
+    benchmarkLaneKey({ harness: "opencode", model: "anthropic/claude-sonnet" }),
+  );
+  // A provider id keeps its prefix; another model on it is a different lane.
+  assert.notEqual(
+    benchmarkLaneKey({ harness: "opencode", model: "anthropic/claude-sonnet" }),
+    benchmarkLaneKey({ harness: "opencode", model: "anthropic/claude-opus" }),
+  );
+  assert.notEqual(
+    benchmarkLaneKey({ harness: "opencode", model: "anthropic/claude-sonnet" }),
+    benchmarkLaneKey({ harness: "opencode", model: "openai/gpt-6.1-sol" }),
+  );
+  // Two harnesses on the same model never share a lane, and a blank model is
+  // its own lane instead of colliding with a named one.
+  assert.notEqual(
+    benchmarkLaneKey({ harness: "claude", model: "opus" }),
+    benchmarkLaneKey({ harness: "codex", model: "opus" }),
+  );
+  assert.notEqual(
+    benchmarkLaneKey({ harness: "claude", model: null }),
+    benchmarkLaneKey({ harness: "claude", model: "opus" }),
+  );
+});
+
+test("BenchmarkLaneQueue spreads over lanes before stacking one", () => {
+  const queue = new BenchmarkLaneQueue([
+    fakeAttempt("a1", "claude", "opus"),
+    fakeAttempt("a2", "claude", "opus"),
+    fakeAttempt("a3", "claude", "opus"),
+    fakeAttempt("b1", "codex", "gpt-6.1-sol"),
+    fakeAttempt("b2", "codex", "gpt-6.1-sol"),
+  ]);
+  assert.equal(queue.size, 5);
+
+  const first = queue.take();
+  const second = queue.take();
+  assert.equal(first?.attempt.id, "a1");
+  assert.equal(second?.attempt.id, "b1");
+  assert.notEqual(first?.lane, second?.lane);
+
+  // Both lanes are busy and `b` is out of work: `a` stacks rather than idling.
+  const third = queue.take();
+  assert.equal(third?.attempt.id, "a2");
+  assert.equal(third?.lane, first?.lane);
+
+  queue.release(first!.lane);
+  const fourth = queue.take();
+  assert.equal(fourth?.attempt.id, "a3");
+
+  // A capped candidate leaves the queue instead of holding a slot.
+  const dropped = queue.remove((a) => a.id === "b2");
+  assert.deepEqual(dropped.map((a) => a.id), ["b2"]);
+  assert.equal(queue.size, 0);
+});
+
+test("BenchmarkRunner spreads concurrency over candidate lanes instead of one model", async () => {
+  const { dir, baseSha } = initTempGitRepo();
+  const db = new Db(":memory:");
+  try {
+    const suite = db.insertBenchmarkSuite({
+      id: "suite-lanes", name: "Lanes", description: "", judges: [],
+      default_timeout_ms: 60_000, default_concurrency: 1, runs_per_task: 1,
+      created_ms: Date.now(), updated_ms: Date.now(),
+    });
+    const taskIds = ["t1", "t2", "t3"].map((id) => db.insertBenchmarkTask({
+      id, suite_id: suite.id, source_task_id: null, title: id, prompt: `p-${id}`,
+      repo_path: dir, base_sha: baseSha, reference_diff: "", pr_url: null,
+      check_command: null, judge_notes: "", attachments: [],
+      created_ms: Date.now(), updated_ms: Date.now(),
+    }).id);
+
+    const laneOf = (start: WorkerStart) => benchmarkLaneKey({ harness: start.harness, model: start.model ?? null });
+    const inFlight = new Map<string, number>();
+    const maxByLane = new Map<string, number>();
+    let running = 0;
+    let maxRunning = 0;
+
+    const { backend } = makeFakeBackend({
+      onCandidate: (start) => {
+        running++;
+        maxRunning = Math.max(maxRunning, running);
+        const lane = laneOf(start);
+        const now = (inFlight.get(lane) ?? 0) + 1;
+        inFlight.set(lane, now);
+        maxByLane.set(lane, Math.max(maxByLane.get(lane) ?? 0, now));
+        return { status: "done", outcomeText: "done" };
+      },
+      onFinished: (start) => {
+        if (start.name?.startsWith("bench-judge-")) return;
+        running--;
+        const lane = laneOf(start);
+        inFlight.set(lane, (inFlight.get(lane) ?? 1) - 1);
+      },
+      // Long enough that both workers overlap despite `git worktree add`
+      // serializing on the repo lock.
+      finishDelayMs: 250,
+    });
+
+    const runner = new BenchmarkRunner(db, backend, { broadcast() {} }, {} as Config, { pollIntervalMs: 20 });
+    const run = await runner.startRun(suite.id, {
+      candidates: [
+        { key: "c1", label: "Opus", harness: "claude", model: "opus" },
+        { key: "c2", label: "Sol", harness: "codex", model: "gpt-6.1-sol" },
+      ],
+      task_ids: taskIds,
+      concurrency: 2,
+    });
+    assert.equal((await waitForRunDone(db, run.id)).status, "completed");
+    assert.equal(db.listBenchmarkAttempts(run.id).every((a) => a.status === "completed"), true);
+
+    // Two slots, two lanes: no lane ever runs two attempts at once.
+    assert.equal(maxRunning, 2);
+    assert.deepEqual([...maxByLane.values()], [1, 1]);
+
+    // A single lane still uses every slot: lanes are preferred, not enforced.
+    const single = await runner.startRun(suite.id, {
+      candidates: [{ key: "c1", label: "Opus", harness: "claude", model: "opus" }],
+      task_ids: taskIds,
+      concurrency: 2,
+    });
+    await waitForRunDone(db, single.id);
+    assert.equal(maxByLane.get(benchmarkLaneKey({ harness: "claude", model: "opus" })), 2);
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });

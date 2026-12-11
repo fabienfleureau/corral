@@ -126,6 +126,88 @@ export function benchmarkJudgePrompt(input: {
     .join("\n\n---\n\n");
 }
 
+/**
+ * Attempts in one lane contend for the same rate-limit budget: same harness,
+ * same provider, same model. A `provider/model` id carries its provider;
+ * harness-native ids (`opus`, `gpt-6.1-sol`) do not, so the harness alone
+ * stands in for the provider there.
+ */
+export function benchmarkLaneKey(conf: Pick<BenchmarkCandidateConf, "harness" | "model">): string {
+  const harness = conf.harness.trim().toLowerCase();
+  const model = (conf.model ?? "").trim().toLowerCase();
+  const slash = model.indexOf("/");
+  const provider = slash > 0 ? model.slice(0, slash) : "";
+  return `${harness}|${provider}|${model}`;
+}
+
+/**
+ * Pending benchmark attempts grouped by lane. `take` prefers a lane with
+ * nothing in flight, so a concurrency above 1 spreads over harness/provider/
+ * model lanes instead of stacking one lane's attempts into its rate limit.
+ * A lane only stacks once every other lane with pending work is busy.
+ */
+export class BenchmarkLaneQueue {
+  private queues = new Map<string, BenchmarkAttempt[]>();
+  private inFlight = new Map<string, number>();
+
+  constructor(attempts: BenchmarkAttempt[]) {
+    for (const attempt of attempts) {
+      const lane = benchmarkLaneKey(attempt.candidate);
+      const queue = this.queues.get(lane);
+      if (queue) queue.push(attempt);
+      else this.queues.set(lane, [attempt]);
+    }
+  }
+
+  get size(): number {
+    let total = 0;
+    for (const queue of this.queues.values()) total += queue.length;
+    return total;
+  }
+
+  /** Next attempt to run, and the lane it occupies until `release`. */
+  take(): { lane: string; attempt: BenchmarkAttempt } | null {
+    let bestLane: string | null = null;
+    let bestLoad = Number.POSITIVE_INFINITY;
+    for (const [lane, queue] of this.queues) {
+      if (!queue.length) continue;
+      const load = this.inFlight.get(lane) ?? 0;
+      if (load === 0) {
+        bestLane = lane;
+        break;
+      }
+      if (load < bestLoad) {
+        bestLane = lane;
+        bestLoad = load;
+      }
+    }
+    if (bestLane === null) return null;
+    const attempt = this.queues.get(bestLane)!.shift()!;
+    this.inFlight.set(bestLane, (this.inFlight.get(bestLane) ?? 0) + 1);
+    return { lane: bestLane, attempt };
+  }
+
+  release(lane: string): void {
+    const load = (this.inFlight.get(lane) ?? 1) - 1;
+    if (load > 0) this.inFlight.set(lane, load);
+    else this.inFlight.delete(lane);
+  }
+
+  /** Pull out every pending attempt matching `predicate` (e.g. a capped candidate). */
+  remove(predicate: (attempt: BenchmarkAttempt) => boolean): BenchmarkAttempt[] {
+    const dropped: BenchmarkAttempt[] = [];
+    for (const [lane, queue] of this.queues) {
+      const kept: BenchmarkAttempt[] = [];
+      for (const attempt of queue) {
+        if (predicate(attempt)) dropped.push(attempt);
+        else kept.push(attempt);
+      }
+      if (kept.length !== queue.length) this.queues.set(lane, kept);
+    }
+    return dropped;
+  }
+}
+
 export interface BenchmarkRunnerOptions {
   usage?: UsageScanner;
   pollIntervalMs?: number;
@@ -380,31 +462,32 @@ export class BenchmarkRunner {
   private async executeRun(runId: string): Promise<void> {
     const ctrl = { cancelled: false };
     this.activeRuns.set(runId, ctrl);
-    const quotaPausedCandidates = new Set<string>();
 
     try {
       const run = this.db.getBenchmarkRun(runId);
       if (!run) return;
       const attempts = this.db.listBenchmarkAttempts(runId).filter((a) => a.status === "pending");
-      let cursor = 0;
+      const queue = new BenchmarkLaneQueue(attempts);
 
       const worker = async () => {
         while (!ctrl.cancelled) {
-          const idx = cursor++;
-          if (idx >= attempts.length) return;
-          const attempt = attempts[idx];
-          if (quotaPausedCandidates.has(attempt.candidate_key)) {
-            this.db.updateBenchmarkAttempt(attempt.id, {
-              status: "cancelled",
-              error: "Paused after provider quota limit",
-              finished_ms: Date.now(),
-            });
-            this.broadcastRun(runId);
-            continue;
-          }
-          const resultStatus = await this.executeAttempt(run, attempt, ctrl);
-          if (resultStatus === "quota_limited" && run.pause_on_quota) {
-            quotaPausedCandidates.add(attempt.candidate_key);
+          const picked = queue.take();
+          if (!picked) return;
+          try {
+            const resultStatus = await this.executeAttempt(run, picked.attempt, ctrl);
+            if (resultStatus === "quota_limited" && run.pause_on_quota) {
+              // Cancel this candidate's queued attempts now instead of letting
+              // them hold concurrency slots until a worker reaches them.
+              for (const dropped of queue.remove((a) => a.candidate_key === picked.attempt.candidate_key)) {
+                this.db.updateBenchmarkAttempt(dropped.id, {
+                  status: "cancelled",
+                  error: "Paused after provider quota limit",
+                  finished_ms: Date.now(),
+                });
+              }
+            }
+          } finally {
+            queue.release(picked.lane);
           }
           this.broadcastRun(runId);
         }
