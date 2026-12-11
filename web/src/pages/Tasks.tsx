@@ -15,7 +15,7 @@ import { mergedFromIds, mergeSelectionError } from "../task-merge";
 import { toAttachmentInputs } from "../attachment-input";
 import { PromptAttachments } from "../PromptAttachments";
 import type { DispatchResult, NewTaskInput } from "../api";
-import type { AgentQuota, Context, Favorite, JiraSearchResult, ModelAvailability, ModelCatalog, Repo, Reviewer, Task, TaskProgress, TaskStage, WorkflowPreset, WorkspaceDetection } from "../types";
+import type { AgentQuota, ChallengeDepth, ChallengeDomain, ChallengeLevel, Context, Favorite, InterviewSettings, JiraSearchResult, ModelAvailability, ModelCatalog, Repo, Reviewer, Task, TaskProgress, TaskStage, WorkflowPreset, WorkspaceDetection } from "../types";
 import { modelFactsReport, retentionLabel } from "../model-indicators";
 import { usePeakNow } from "../use-peak-now";
 import type { HarnessModels, ModelFactsReport, ModelSelection } from "../model-indicators";
@@ -1090,7 +1090,18 @@ function copyWithExecCommand(text: string): boolean {
 function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, modelFacts, providerModels, reviewers, prefill, onPrefillHandled, onDone }: { tasks: Task[]; repos: Repo[]; targets: string[]; quotas: AgentQuota[]; agentOptions: Record<string, { id: string; name: string }[]>; catalog: Record<string, ModelOption[]>; modelFacts: ModelCatalog; providerModels: Record<string, ModelAvailability>; reviewers: Reviewer[]; prefill: TaskPrefill | null; onPrefillHandled: () => void; onDone: () => void }) {
   const now = usePeakNow();
   const [favorites, setFavorites] = useState<Favorite[]>([]);
-  useEffect(() => { api.getConfig().then((cfg) => setFavorites(cfg.favorites ?? [])).catch(() => undefined); }, []);
+  const [interviewCfg, setInterviewCfg] = useState<InterviewSettings | null>(null);
+  const [challengeDepth, setChallengeDepth] = useState<ChallengeDepth>({ product: "balanced", ux: "balanced", planning: "balanced", technical: "balanced" });
+  const [depthTouched, setDepthTouched] = useState(false);
+  useEffect(() => {
+    api.getConfig().then((cfg) => {
+      setFavorites(cfg.favorites ?? []);
+      if (cfg.interview) {
+        setInterviewCfg(cfg.interview);
+        setChallengeDepth(cfg.interview.default_depth);
+      }
+    }).catch(() => undefined);
+  }, []);
   const [mode, setMode] = useState<"task" | "review">("task");
   const [preset, setPreset] = useState<WorkflowPreset>("direct");
   const [prUrl, setPrUrl] = useState("");
@@ -1156,6 +1167,13 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
   const review = mode === "review";
   const workingPath = workspaceInput ?? autoRepo ?? (repos[0]?.path ?? "");
   const trimmedPath = workingPath.trim();
+
+  // Sync default Challenge depth from Settings (including per-repo override) until customized.
+  useEffect(() => {
+    if (!interviewCfg || depthTouched) return;
+    const repoOverride = trimmedPath ? interviewCfg.repo_depths?.[trimmedPath] : undefined;
+    setChallengeDepth(repoOverride ?? interviewCfg.default_depth);
+  }, [interviewCfg, trimmedPath, depthTouched]);
   const detectedMode = detection?.exists ? detection.mode : null;
   const directDisabled = detectedMode === "multi-repo" || detectedMode === "folder";
   const planDisabled = detectedMode === "folder";
@@ -1239,7 +1257,10 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
           ? { kind: "review", pr_url: prUrl.trim(), title: `Review ${prLabel(prUrl.trim())}` }
           : {
               kind: "code",
-              workflow: { preset },
+              workflow: {
+                preset,
+                ...(preset === "interview" ? { challenge_depth: challengeDepth } : {}),
+              },
               ...(detectedMode ? { workspace_mode: detectedMode } : {}),
             }),
         prompt,
@@ -1341,6 +1362,57 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
             Interview
           </button>
         </div>
+      ) : null}
+      {!review && preset === "interview" ? (
+        <details className="context-drawer challenge-depth-panel">
+          <summary>
+            Challenge depth ({challengeDepth.product} / {challengeDepth.ux} / {challengeDepth.planning} / {challengeDepth.technical})
+          </summary>
+          <div className="challenge-depth-body">
+            <div className="chip-row" role="group" aria-label="Challenge depth quick profile">
+              {(["light", "balanced", "deep"] as ChallengeLevel[]).map((lvl) => {
+                const active = challengeDepth.product === lvl && challengeDepth.ux === lvl && challengeDepth.planning === lvl && challengeDepth.technical === lvl;
+                return (
+                  <button
+                    key={lvl}
+                    type="button"
+                    className={`chip${active ? " chip-active" : ""}`}
+                    onClick={() => {
+                      setDepthTouched(true);
+                      setChallengeDepth({ product: lvl, ux: lvl, planning: lvl, technical: lvl });
+                    }}
+                  >
+                    {lvl[0].toUpperCase() + lvl.slice(1)}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="depth-grid">
+              {([
+                ["product", "Product"],
+                ["ux", "UX/UI"],
+                ["planning", "Planning"],
+                ["technical", "Technical"],
+              ] as [ChallengeDomain, string][]).map(([domain, label]) => (
+                <label key={domain} className="field">
+                  <span>{label}</span>
+                  <select
+                    value={challengeDepth[domain]}
+                    onChange={(e) => {
+                      setDepthTouched(true);
+                      setChallengeDepth((prev) => ({ ...prev, [domain]: e.target.value as ChallengeLevel }));
+                    }}
+                    disabled={busy}
+                  >
+                    <option value="light">Light</option>
+                    <option value="balanced">Balanced</option>
+                    <option value="deep">Deep</option>
+                  </select>
+                </label>
+              ))}
+            </div>
+          </div>
+        </details>
       ) : null}
       {!review ? (
         <p className="muted form-hint">

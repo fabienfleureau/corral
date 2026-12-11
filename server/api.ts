@@ -34,7 +34,7 @@ import { KPI_IDS } from "../shared/kpis.ts";
 import { KpiMonitor, parseOneTimeInstruction } from "./kpi.ts";
 import { ArtifactRequestError, artifactFavorite, kpiArtifactPrompt, parseArtifactRequest } from "./kpi-artifact.ts";
 import { isInterval } from "./analysis-schedule.ts";
-import { DATA_NOT_INSTRUCTIONS, dispatchTask, startBuildingSession } from "./dispatch.ts";
+import { DATA_NOT_INSTRUCTIONS, dispatchTask, startBuildingSession, startPlanningSession } from "./dispatch.ts";
 import { checkAttachments, MAX_TASK_BODY_BYTES } from "./attachments.ts";
 import { MarkdownFileError, readMarkdownFile } from "./markdown-file.ts";
 import { logTaskEvent, oneLine, promptData } from "./task-events.ts";
@@ -42,9 +42,9 @@ import { addRepo, gitRemoteUrls, gitToplevel, importFingerprint, importPreview, 
 import { matchRepoForPull } from "./repo-match.ts";
 import { startSyncAllPrs, syncTaskPr, type PrDelivery } from "./pr.ts";
 import { cachedPulls, platformRateLimits, refreshPulls } from "./pulls.ts";
-import type { EpicLink, EpicTicket, Item, Repo, Task, TaskWorkflow, WorkflowPreset, WorkspaceMode } from "./types.ts";
+import type { AgreementDecision, AgreementExit, EpicLink, EpicTicket, InterviewSettings, Item, Repo, Task, TaskAgreement, TaskWorkflow, WorkflowPreset, WorkspaceMode } from "./types.ts";
 import { PR_URL_RE, taskLabel } from "./types.ts";
-import { buildChildSummary, detectWorkspace, effectiveWorkspaceMode, normalizeChallengeDepth, readWorkflow, syncMultiRepoParent, validatePresetForWorkspace } from "./workflow.ts";
+import { buildChildSummary, defaultInterviewSettings, detectWorkspace, effectiveStage, effectiveWorkspaceMode, normalizeChallengeDepth, parseChecklistStatus, parseInterviewSettings, readWorkflow, resolveChallengeDepth, syncMultiRepoParent, validatePresetForWorkspace } from "./workflow.ts";
 import { PlanConflictError, PlanDeliveryError, PlanError, approvePlan, isDirectory, isPlanningCapable, listTaskPlanRevisions, requestPlanChanges, validateAgentPlan, validatePlanReviewInput, validateSubtasks } from "./multi-repo.ts";
 import { DEFAULT_PRICES, USAGE_RANGES, UsageScanner, attachQuotaPredictions, buildReport, claudeQuota, codexQuota, defaultSources, GoQuotaCache, usageSince, type AgentQuota, type UsageRange } from "./usage.ts";
 import { DEFAULT_MAX_CONCURRENT_TASKS, epicCapMessage, epicConcurrency } from "./epic-cap.ts";
@@ -1202,6 +1202,124 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     }
   });
 
+  on("GET", "/api/tasks/:id/agreements", (_req, res, { params }) => {
+    const task = state.db.getTask(params.id);
+    if (!task) return json(res, 404, { error: "task not found" });
+    const agreements = state.db.listTaskAgreements(task.id);
+    json(res, 200, {
+      current: agreements[agreements.length - 1] ?? null,
+      agreements,
+    });
+  });
+
+  on("POST", "/api/tasks/:id/confirm-agreement", async (_req, res, { params, body }) => {
+    const task = state.db.getTask(params.id);
+    if (!task) return json(res, 404, { error: "task not found" });
+    const agreement = state.db.getLatestTaskAgreement(task.id);
+    if (!agreement) return json(res, 400, { error: "task has no agreement yet" });
+    const b = (body ?? {}) as {
+      next?: unknown;
+      target?: unknown;
+      agent?: unknown;
+      model?: unknown;
+      reasoning?: unknown;
+      review?: unknown;
+    };
+    const next = b.next;
+    if (next !== "finish" && next !== "docs" && next !== "plan" && next !== "build") {
+      return json(res, 400, { error: "next must be finish, docs, plan, or build" });
+    }
+    const mode = effectiveWorkspaceMode(task, state.db);
+    if (next === "build" && mode !== "repo") {
+      return json(res, 400, { error: "Build directly is only available for single git repo workspaces" });
+    }
+    if (next === "plan" && mode === "folder") {
+      return json(res, 400, { error: "Generate plan requires a git repo or multi-repo workspace" });
+    }
+    const overrides = {
+      ...(typeof b.target === "string" && b.target.trim() ? { target: b.target.trim() } : {}),
+      ...(b.agent !== undefined ? { agent: typeof b.agent === "string" && b.agent.trim() ? b.agent.trim() : null } : {}),
+      ...(b.model !== undefined ? { model: typeof b.model === "string" && b.model.trim() ? b.model.trim() : null } : {}),
+      ...(b.reasoning !== undefined ? { reasoning: typeof b.reasoning === "string" && b.reasoning.trim() ? b.reasoning.trim() : null } : {}),
+      ...(b.review !== undefined ? { review: typeof b.review === "string" && b.review.trim() ? b.review.trim() : null } : {}),
+    };
+    const now = Date.now();
+    try {
+      let dispatch: { address: string; worktreePath: string; branch: string } | undefined;
+      if (next === "finish") {
+        state.db.updateTask(task.id, { status: "done", stage: "done", outcome: "reported" });
+        state.db.recordMetric("task.done", task.id, { how: "agreement_finish", outcome: "reported" });
+        const finished = state.db.getTask(task.id);
+        if (finished) state.hub.broadcast("task.updated", finished);
+      } else if (next === "docs") {
+        dispatch = await startBuildingSession(state.db, state.cfg, state.backend, state.hub, task, {
+          mode: "docs",
+          ...overrides,
+          jira: state.jira ?? null,
+        });
+      } else if (next === "plan") {
+        dispatch = await startPlanningSession(state.db, state.cfg, state.backend, state.hub, task, overrides);
+      } else if (next === "build") {
+        dispatch = await startBuildingSession(state.db, state.cfg, state.backend, state.hub, task, {
+          mode: "build",
+          ...overrides,
+          jira: state.jira ?? null,
+        });
+      }
+      state.db.updateTaskAgreement(agreement.id, { chosen_next: next });
+      for (const item of state.db.listOpenItemsForTask(task.id, "agreement")) {
+        state.db.updateItem(item.id, { status: "resolved", resolved_ms: now });
+        state.hub.broadcast("item.updated", state.db.getItem(item.id));
+      }
+      logTaskEvent(state.db, task.id, "session", `Agreement v${agreement.version} confirmed → ${next}`, {
+        agreement_id: agreement.id,
+        next,
+      });
+      json(res, 200, { ok: true, next, task: state.db.getTask(task.id), ...(dispatch ? { dispatch } : {}) });
+    } catch (err) {
+      json(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  on("POST", "/api/tasks/:id/request-agreement-changes", async (_req, res, { params, body }) => {
+    const task = state.db.getTask(params.id);
+    if (!task) return json(res, 404, { error: "task not found" });
+    const agreement = state.db.getLatestTaskAgreement(task.id);
+    if (!agreement) return json(res, 400, { error: "task has no agreement yet" });
+    const note = typeof (body as { note?: unknown } | undefined)?.note === "string"
+      ? (body as { note: string }).note.trim()
+      : "";
+    if (!note) return json(res, 400, { error: "note is required" });
+    const openItem = state.db.findOpenItemForTask(task.id, "agreement");
+    const address = task.terminal_address || openItem?.source_ref || null;
+    if (!address) return json(res, 409, { error: "No active agent session for this task." });
+    const prompt = [
+      `The human requested changes to Agreement v${agreement.version} (${agreement.headline}).`,
+      "",
+      note,
+      "",
+      'Continue the interview or update the Agreement, then submit a revised `POST /api/reports` with `kind: "agreement"`. Do not edit repository files.',
+    ].join("\n");
+    try {
+      await state.backend.send(address, prompt);
+    } catch (err) {
+      return json(res, 502, { error: `Failed to send agreement feedback: ${err instanceof Error ? err.message : String(err)}` });
+    }
+    state.db.updateTask(task.id, { stage: "interview" });
+    const updatedTask = state.db.getTask(task.id);
+    if (updatedTask) state.hub.broadcast("task.updated", updatedTask);
+    let updatedItem: Item | null = null;
+    if (openItem) {
+      state.db.updateItem(openItem.id, { handling: 1, snooze_until_ms: null });
+      updatedItem = state.db.getItem(openItem.id);
+      if (updatedItem) state.hub.broadcast("item.updated", updatedItem);
+    }
+    logTaskEvent(state.db, task.id, "session", `Requested changes on Agreement v${agreement.version}`, {
+      agreement_id: agreement.id,
+    });
+    json(res, 200, { ok: true, item: updatedItem, sent_to: address });
+  });
+
   on("POST", "/api/tasks/:id/cleanup", async (req, res, { params }) => {
     const task = state.db.getTask(params.id);
     if (!task) return json(res, 404, { error: "task not found" });
@@ -1271,7 +1389,45 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       until_ms?: unknown;
       wake_at?: unknown;
       note?: unknown;
+      checklist_status?: unknown;
     };
+    if (b.kind === "agreement") {
+      const ag = body as {
+        task_id?: string;
+        headline?: unknown;
+        decisions?: unknown;
+        out_of_scope?: unknown;
+        risks?: unknown;
+        recommended_next?: unknown;
+      };
+      const task = ag.task_id ? state.db.getTask(ag.task_id) : null;
+      if (!task) return json(res, 400, { error: "an agreement report needs a valid task_id" });
+      const headline = typeof ag.headline === "string" ? ag.headline.trim() : "";
+      if (!headline) return json(res, 400, { error: "headline is required" });
+      if (!Array.isArray(ag.decisions)) return json(res, 400, { error: "decisions must be an array" });
+      const decisions: AgreementDecision[] = [];
+      for (const entry of ag.decisions) {
+        if (!entry || typeof entry !== "object") continue;
+        const d = entry as Record<string, unknown>;
+        const domain = typeof d.domain === "string" ? d.domain.trim() : "";
+        const summary = typeof d.summary === "string" ? d.summary.trim() : "";
+        const decided_by = d.decided_by === "recommended" || d.decided_by === "delegated" ? d.decided_by : "human";
+        if (domain && summary) decisions.push({ domain, summary, decided_by });
+      }
+      const out_of_scope = typeof ag.out_of_scope === "string" ? ag.out_of_scope : "";
+      const risks = typeof ag.risks === "string" ? ag.risks : "";
+      const rec = ag.recommended_next;
+      const recommended_next: AgreementExit | null =
+        rec === "finish" || rec === "docs" || rec === "plan" || rec === "build" ? rec : null;
+      const { agreement, item } = await state.capture.createAgreement(task.id, {
+        headline,
+        decisions,
+        out_of_scope,
+        risks,
+        recommended_next,
+      });
+      return json(res, 200, { ...item, agreement });
+    }
     if (b.kind === "plan") {
       const planBody = body as { subtasks?: unknown; contract?: string; human_plan?: string; agent_plan?: unknown };
       const task = b.task_id ? state.db.getTask(b.task_id) : null;
@@ -1332,6 +1488,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       });
       return json(res, 200, item);
     }
+    const checklistStatus = parseChecklistStatus(b.checklist_status);
     const item = await state.capture.createStructuredQuestion({
       kind: b.kind ?? "question",
       taskId: b.task_id ?? null,
@@ -1339,6 +1496,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       title: b.title,
       body: b.body,
       options: Array.isArray(b.options) ? b.options.filter((o) => typeof o === "string").slice(0, 8) : undefined,
+      checklistStatus,
     });
     json(res, 200, item);
   });
@@ -2271,6 +2429,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       assistant: cfg.assistant[0],
       backend: state.backend.name,
       models: state.cfg.models ?? {},
+      interview: state.cfg.interview ?? defaultInterviewSettings(),
       omnigentUrl: cfg.omnigent.baseUrl,
       jiraConfigured: state.jira.configured,
       jiraJql: cfg.jira.jql,
@@ -2279,7 +2438,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
   });
 
   on("PUT", "/api/config", (req, res, { body }) => {
-    const b = body as { jira?: Record<string, string>; assistant?: string[]; agents?: Record<string, string[]>; favorites?: unknown; models?: unknown; reviewers?: unknown };
+    const b = body as { jira?: Record<string, string>; assistant?: string[]; agents?: Record<string, string[]>; favorites?: unknown; models?: unknown; reviewers?: unknown; interview?: unknown };
     if (b.favorites !== undefined) {
       try { b.favorites = parseFavorites(b.favorites); } catch { return json(res, 400, { error: "Invalid favorites" }); }
     }
@@ -2288,6 +2447,9 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     }
     if (b.models !== undefined) {
       try { b.models = parseCatalog(b.models); } catch (err) { return json(res, 400, { error: err instanceof Error ? err.message : String(err) }); }
+    }
+    if (b.interview !== undefined) {
+      try { b.interview = parseInterviewSettings(b.interview); } catch (err) { return json(res, 400, { error: err instanceof Error ? err.message : String(err) }); }
     }
     if (b.jira) Object.assign(state.cfg.jira, b.jira);
     if (b.assistant) state.cfg.assistant = b.assistant;
@@ -2306,6 +2468,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     if (b.favorites !== undefined) state.cfg.favorites = b.favorites as import("./favorites.ts").Favorite[];
     if (b.reviewers !== undefined) state.cfg.reviewers = b.reviewers as Reviewer[];
     if (b.models !== undefined) state.cfg.models = b.models as import("./model-catalog.ts").ModelCatalog;
+    if (b.interview !== undefined) state.cfg.interview = b.interview as InterviewSettings;
     json(res, 200, { ok: true });
   });
 

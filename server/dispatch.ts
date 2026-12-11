@@ -21,7 +21,7 @@ import { logTaskEvent, promptData } from "./task-events.ts";
 import { ensureTaskTitle } from "./task-title.ts";
 import type { WorkerBackend, WorkerDelegate, WorkerSession } from "./worker.ts";
 import { taskLabel, type Task } from "./types.ts";
-import { effectiveWorkspaceMode, readWorkflow } from "./workflow.ts";
+import { effectiveWorkspaceMode, readWorkflow, resolveChallengeDepth, defaultInterviewSettings } from "./workflow.ts";
 
 export function slugify(s: string, max = 40): string {
   const slug = s
@@ -170,11 +170,23 @@ export function questionConvention(
         .replaceAll("{base_branch}", () => reviewAgent.baseBranch),
     );
   }
+  const depth = resolveChallengeDepth(cfg.interview, task.repo_path, workflow.challenge_depth ?? null);
+  const challengeDepthBlock = [
+    `- **Product:** ${depth.product}`,
+    `- **UX/UI:** ${depth.ux}`,
+    `- **Planning:** ${depth.planning}`,
+    `- **Technical:** ${depth.technical}`,
+  ].join("\n");
+  const checklist = (cfg.interview?.checklist ?? defaultInterviewSettings().checklist)
+    .map((c) => `- **${c.aspect}** (${c.domain}): ${c.prompt}`)
+    .join("\n");
   return parts.filter(Boolean).join("\n\n---\n\n")
     .replaceAll("{grill_mode}", grillDocs ? "documentation" : "discussion")
     .replaceAll("{grill_docs_output}", docsWithPr
       ? "a git worktree: commit documentation changes and open a PR after the interview"
       : "the working folder: write documentation changes there, without a commit or PR")
+    .replaceAll("{challenge_depth_block}", () => challengeDepthBlock)
+    .replaceAll("{decision_checklist_block}", () => checklist)
     .replaceAll("{task_id}", task.id)
     .replaceAll("{workspace_mode}", effectiveWorkspaceMode(task))
     .replaceAll("{corral_url}", `http://${cfg.host}:${cfg.port}`)
@@ -715,4 +727,99 @@ export async function startBuildingSession(
     void syncJiraStage({ db, gateway: jira, statuses: cfg.jira?.statuses }, updated, "in_progress").catch(() => undefined);
   }
   return { address: session.address, worktreePath: session.cwd, branch: useWorktree ? branch : "" };
+}
+
+/**
+ * Start a read-only Planning session from a confirmed Agreement (ADR 0042 Q7).
+ * Runs in place (`git: null`) and seeds the prompt with the confirmed Agreement.
+ */
+export async function startPlanningSession(
+  db: Db,
+  cfg: Config,
+  backend: WorkerBackend,
+  hub: { broadcast: (event: string, data: unknown) => void },
+  task: Task,
+  opts: { target?: string; agent?: string | null; model?: string | null; reasoning?: string | null } = {},
+): Promise<DispatchResult> {
+  const target = (opts.target ?? task.target ?? "").trim();
+  if (!target) throw new Error("target required (claude|codex|opencode)");
+  if (!task.repo_path?.trim() || !isDirectory(task.repo_path)) {
+    throw new Error(`not a directory: ${task.repo_path}`);
+  }
+  const agreement = db.getLatestTaskAgreement(task.id);
+  const sections: string[] = [];
+  const taskContext = [...new Set([task.title.trim(), task.prompt.trim()].filter(Boolean))];
+  if (taskContext.length) sections.push(taskContext.join("\n\n"));
+  if (agreement) {
+    const decLines = agreement.decisions.map((d) => `- **${d.domain}:** ${d.summary} _(${d.decided_by})_`);
+    sections.push([
+      `## Confirmed Agreement (v${agreement.version}): ${agreement.headline}`,
+      ...(decLines.length ? ["", "### Decisions", ...decLines] : []),
+      ...(agreement.out_of_scope.trim() ? ["", "### Out of scope", agreement.out_of_scope.trim()] : []),
+      ...(agreement.risks.trim() ? ["", "### Risks", agreement.risks.trim()] : []),
+    ].join("\n"));
+  }
+  const workspaceMode = effectiveWorkspaceMode(task, db);
+  const convention = readSkill(cfg, "spec.md", "Write the plan and report it via POST /api/reports with kind=\"plan\". Do not change code.")
+    .replaceAll("{task_id}", task.id)
+    .replaceAll("{workspace_mode}", workspaceMode)
+    .replaceAll("{corral_url}", `http://${cfg.host}:${cfg.port}`)
+    .replaceAll("{corral_token}", cfg.token);
+  const fullPrompt = `${sections.filter(Boolean).join("\n\n")}\n\n---\n${convention}`;
+  const agent = opts.agent === undefined ? task.agent ?? null : opts.agent;
+  const model = opts.model === undefined ? task.model ?? null : opts.model;
+  const reasoning = opts.reasoning === undefined ? task.reasoning ?? null : opts.reasoning;
+  const name = task.title.trim() ? `corral-${slugify(task.title, 24)}` : null;
+  if (target === "claude") trustClaudeWorkspace(task.repo_path);
+  const session = await backend.start({
+    taskId: task.id,
+    project: db.getRepoByPath(task.repo_path)?.name ?? task.repo_path,
+    name,
+    repoPath: task.repo_path,
+    git: null,
+    prompt: fullPrompt,
+    harness: target,
+    agent,
+    model,
+    reasoning,
+    env: {
+      CORRAL_URL: `http://${cfg.host}:${cfg.port}`,
+      CORRAL_TOKEN: cfg.token,
+      CORRAL_TASK_ID: task.id,
+      ...(task.epic_id ? { CORRAL_EPIC_ID: task.epic_id } : {}),
+    },
+  });
+  db.updateTask(task.id, {
+    status: "dispatched",
+    stage: "planning",
+    workspace_mode: workspaceMode,
+    target,
+    target_state: "confirmed",
+    agent,
+    model,
+    reasoning,
+    branch: null,
+    worktree_path: null,
+    terminal_address: session.address,
+  });
+  db.upsertTerminal({
+    address: session.address,
+    task_id: task.id,
+    name: session.name ?? name ?? null,
+    agent: target,
+    last_status: session.status,
+    last_turn: session.turn ?? 0,
+    updated_ms: Date.now(),
+  });
+  logTaskEvent(db, task.id, "prompt", `Started Planning session from Agreement on ${target}`, promptData(fullPrompt, {
+    source: "agreement-plan",
+    harness: target,
+    model,
+    reasoning,
+    agent,
+    session: session.address,
+  }));
+  const updated = db.getTask(task.id);
+  if (updated) hub.broadcast("task.updated", updated);
+  return { address: session.address, worktreePath: session.cwd, branch: "" };
 }

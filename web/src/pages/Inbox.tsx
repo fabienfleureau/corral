@@ -9,6 +9,8 @@ import { ActionIcon, Callout, ExternalLinkIcon, MetricChip, FocusIcon, JiraPill,
 import { Markdown } from "../markdown";
 import { ItemBody } from "../item-body";
 import { PlanView, type PlanStaleConflict } from "../PlanView";
+import { AgreementView } from "../AgreementView";
+import type { ChecklistStatusItem } from "../types";
 import { clearPlanDraft } from "../plan-draft";
 import { agentRunStatus, focusInboxItem, inProgressInboxItems, inProgressInboxTasks, isHandlingItem, isRepeatSnoozed, openInboxItems, selectedInboxItem, taskLocation, type AgentRunStatus } from "../inbox-selection";
 import { browserStorage, readInboxFocus, rememberInboxFocus } from "../inbox-focus";
@@ -655,16 +657,35 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const taskArtifact = useRequestArtifact(selectedTask);
   const selectedTaskLocation = taskLocation(selectedTask, repos);
   const linkedTaskLocation = taskLocation(linkedTask, repos);
+  const isInterviewTask = (t: Task | undefined | null): boolean => {
+    if (!t) return false;
+    if (t.kind === "grill" || t.kind === "grill-docs" || t.stage === "interview") return true;
+    if (t.workflow_json) {
+      try {
+        return (JSON.parse(t.workflow_json) as { preset?: string }).preset === "interview";
+      } catch { /* ignore */ }
+    }
+    return false;
+  };
   const grillSource = selected ? (selected.structured ? (selected.summary || selected.body) : selected.body) : "";
-  const grillRound = selected && linkedTask && (linkedTask.kind === "grill" || linkedTask.kind === "grill-docs") && !selected.elicitation
+  const grillRound = selected && isInterviewTask(linkedTask) && !selected.elicitation
     ? parseGrillRound(grillSource)
     : [];
+  const checklistItems: ChecklistStatusItem[] = (() => {
+    if (!selected?.checklist_status) return [];
+    try {
+      const parsed = JSON.parse(selected.checklist_status) as ChecklistStatusItem[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { return []; }
+  })();
+  const [checklistFilter, setChecklistFilter] = useState<string | null>(null);
   const structuredQuestions = selected ? replyQuestions(selected.elicitation) : [];
   const showReplyComposer = selected !== null
     && selected.kind !== "launch"
     && selected.kind !== "amendment"
     && selected.kind !== "wait"
-    && !(selected.kind === "plan" && linkedTask?.kind === "spec")
+    && selected.kind !== "agreement"
+    && !(selected.kind === "plan" && linkedTask)
     && grillRound.length === 0
     && structuredQuestions.length === 0;
   const prUrl = selected ? itemPrUrl(selected.body, linkedTask?.pr_url) : null;
@@ -783,7 +804,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             )
           ) : (
             displayedItems.map((item) => {
-              const needsYou = item.status === "open" && (item.kind === "question" || item.kind === "plan" || item.kind === "launch" || item.kind === "amendment" || item.kind === "escalation");
+              const needsYou = item.status === "open" && (item.kind === "question" || item.kind === "plan" || item.kind === "agreement" || item.kind === "launch" || item.kind === "amendment" || item.kind === "escalation");
               const unread = isItemUnread(item, readMap);
               const snoozed = item.status === "open" && !isHandlingItem(item) && item.snooze_until_ms !== null && item.snooze_until_ms > Date.now();
               const rowTask = item.task_id ? tasksById[item.task_id] : undefined;
@@ -791,7 +812,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               const rowPr = itemPrUrl(item.body, rowTask?.pr_url);
               const itemRef: QuickJumpRef = { kind: "item", id: item.id };
               const titleText = inboxTitle(item, sessions);
-              const rowGrillCount = item.kind === "question" && rowTask && (rowTask.kind === "grill" || rowTask.kind === "grill-docs") && !item.elicitation
+              const rowGrillCount = item.kind === "question" && isInterviewTask(rowTask) && !item.elicitation
                 ? parseGrillRound(item.structured ? (item.summary || item.body) : item.body).length
                 : 0;
               const rowQuestionCount = item.kind === "question" ? replyQuestions(item.elicitation).length : 0;
@@ -1254,7 +1275,41 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               {linkedTask?.session_todos?.length ? (
                 <SessionTodosPanel todos={linkedTask.session_todos} collapsible defaultOpen={selectedInProgress} />
               ) : null}
-              {selected.kind === "plan" && linkedTask ? (
+              {checklistItems.length > 0 ? (
+                <div className="checklist-rail" role="group" aria-label="Decision checklist progress">
+                  {checklistItems.map((ci) => {
+                    const active = checklistFilter === ci.aspect;
+                    return (
+                      <button
+                        key={ci.aspect}
+                        type="button"
+                        className={`chip checklist-chip status-${ci.status}${active ? " chip-active" : ""}`}
+                        onClick={() => setChecklistFilter((prev) => (prev === ci.aspect ? null : ci.aspect))}
+                        title={`${ci.aspect}: ${ci.status}`}
+                      >
+                        <span>{ci.aspect}</span>
+                        <span className="checklist-status-tag">{ci.status === "na" ? "N/A" : ci.status}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+              {selected.kind === "agreement" && linkedTask ? (
+                <AgreementView
+                  item={selected}
+                  task={linkedTask}
+                  availableTargets={availableTargets}
+                  onConfirmed={() => {
+                    applyItem({ ...selected, status: "resolved", resolved_ms: Date.now() });
+                    lockActions();
+                    refresh();
+                  }}
+                  onChangesRequested={(updated) => {
+                    if (updated) applyItem(updated);
+                    else refresh();
+                  }}
+                />
+              ) : selected.kind === "plan" && linkedTask ? (
                 <PlanView
                   item={selected}
                   task={linkedTask}
