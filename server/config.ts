@@ -80,7 +80,7 @@ export interface Config {
   interview?: InterviewSettings;
 }
 
-function defaultConfig(): Config {
+export function defaultConfig(): Config {
   const home = homedir();
   const configDir = join(home, ".config", "corral");
   return {

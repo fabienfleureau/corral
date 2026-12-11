@@ -1390,7 +1390,31 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       wake_at?: unknown;
       note?: unknown;
       checklist_status?: unknown;
+      /** Passive build progress (kind "progress"): step counter against agent_plan. */
+      completed?: unknown;
+      total?: unknown;
+      current_step?: unknown;
     };
+    if (b.kind === "progress") {
+      const task = b.task_id ? state.db.getTask(b.task_id) : null;
+      if (!task) return json(res, 400, { error: "a progress report needs a valid task_id" });
+      const completed = typeof b.completed === "number" && Number.isFinite(b.completed) ? Math.floor(b.completed) : -1;
+      const total = typeof b.total === "number" && Number.isFinite(b.total) ? Math.floor(b.total) : 0;
+      if (completed < 0 || total <= 0 || completed > total) {
+        return json(res, 400, { error: "completed (>= 0) and total (> 0, >= completed) are required" });
+      }
+      const current_step = typeof b.current_step === "string" && b.current_step.trim() ? b.current_step.trim().slice(0, 200) : undefined;
+      const progress = {
+        completed,
+        total,
+        ...(current_step ? { current_step } : {}),
+        updated_ms: Date.now(),
+      };
+      state.db.updateTask(task.id, { progress_json: JSON.stringify(progress) });
+      const updated = state.db.getTask(task.id);
+      if (updated) state.hub.broadcast("task.updated", updated);
+      return json(res, 200, { ok: true, progress });
+    }
     if (b.kind === "agreement") {
       const ag = body as {
         task_id?: string;

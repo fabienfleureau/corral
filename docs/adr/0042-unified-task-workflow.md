@@ -1,6 +1,6 @@
 # 0042 — Unified composable task workflow
 
-Status: Proposed
+Status: Accepted
 
 ## Context
 
