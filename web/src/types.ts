@@ -8,6 +8,99 @@ export type SessionTodo = {
   activeForm?: string | null;
 };
 
+export type TaskStage =
+  | "draft"
+  | "interview"
+  | "agreement"
+  | "planning"
+  | "awaiting_approval"
+  | "approved"
+  | "building"
+  | "done";
+
+export type WorkspaceMode = "repo" | "multi-repo" | "folder";
+export type WorkflowPreset = "direct" | "plan" | "interview";
+export type ChallengeDomain = "product" | "ux" | "planning" | "technical";
+export type ChallengeLevel = "light" | "balanced" | "deep";
+export type ChallengeDepth = Record<ChallengeDomain, ChallengeLevel>;
+
+export type TaskWorkflow = {
+  preset: WorkflowPreset;
+  challenge_depth?: ChallengeDepth;
+  docs_only?: boolean;
+};
+
+export type TaskProgress = {
+  completed: number;
+  total: number;
+  current_step?: string;
+  updated_ms: number;
+};
+
+export type ChecklistAspectStatus = "open" | "discussing" | "settled" | "na";
+
+export type ChecklistStatusItem = {
+  aspect: string;
+  status: ChecklistAspectStatus;
+};
+
+export type ChecklistTemplateItem = {
+  id: string;
+  domain: ChallengeDomain;
+  aspect: string;
+  prompt: string;
+};
+
+export type InterviewSettings = {
+  default_depth: ChallengeDepth;
+  repo_depths?: Record<string, ChallengeDepth>;
+  checklist: ChecklistTemplateItem[];
+};
+
+export type AgreementDecision = {
+  domain: string;
+  summary: string;
+  decided_by: "human" | "recommended" | "delegated";
+};
+
+export type AgreementExit = "finish" | "docs" | "plan" | "build";
+
+export type TaskAgreement = {
+  id: string;
+  task_id: string;
+  version: number;
+  headline: string;
+  decisions: AgreementDecision[];
+  out_of_scope: string;
+  risks: string;
+  recommended_next?: AgreementExit | null;
+  chosen_next: AgreementExit | null;
+  created_ms: number;
+};
+
+export type AgentPlanStep = {
+  step: string;
+  verify?: string;
+};
+
+export type WorkspaceDetection = {
+  exists: boolean;
+  mode: WorkspaceMode | null;
+  repo_count: number;
+  repos: string[];
+  is_registered: boolean;
+  canonical_path: string;
+};
+
+export type ChildProgressSummary = {
+  total: number;
+  done: number;
+  merged: number;
+  waiting_question: number;
+  building: number;
+  open: number;
+};
+
 export type Task = {
   id: string;
   title: string;
@@ -66,6 +159,11 @@ export type Task = {
   epic_out?: number;
   /** Resolved review command, frozen at dispatch; null when none. */
   review: string | null;
+  stage?: TaskStage | null;
+  workspace_mode?: WorkspaceMode | null;
+  workflow_json?: string | null;
+  progress_json?: string | null;
+  child_summary?: ChildProgressSummary | null;
   status: "open" | "dispatched" | "done" | "archived";
   terminal_address: string | null;
   exit_code: number | null;
@@ -75,7 +173,7 @@ export type Task = {
 
 export type Item = {
   id: string;
-  kind: "question" | "pr" | "digest" | "plan" | "launch" | "amendment" | "escalation" | "wait";
+  kind: "question" | "pr" | "digest" | "plan" | "agreement" | "launch" | "amendment" | "escalation" | "wait";
   status: "open" | "resolved" | "archived";
   title: string;
   summary: string; // structured summary ("" until summarized)
@@ -89,6 +187,7 @@ export type Item = {
   ready: number; // for pr items: 1 = review gate passes (threads resolved, checks green)
   handling: number; // for pr items: 1 = the agent has the PR work in flight
   triage?: string | null; // observe-only PR risk triage JSON ({tier, depth, mode, reasons, source})
+  checklist_status?: string | null;
   created_ms: number;
   updated_ms: number;
   resolved_ms: number | null;
@@ -223,6 +322,7 @@ export type Config = {
   backend: string;
   /** Model facts the user edited (merged over the shipped defaults). */
   models: ModelCatalog;
+  interview?: InterviewSettings;
   omnigentUrl: string;
   jiraConfigured: boolean;
   jiraJql: string;
@@ -424,6 +524,8 @@ export type PlanRevision = {
   task_id: string;
   version: number;
   title: string;
+  human_plan?: string;
+  agent_plan?: AgentPlanStep[];
   contract: string;
   subtasks: PlanSubtask[];
   markdown: string;
@@ -462,6 +564,14 @@ export type PlanDispatchFailure = {
 export type ApprovePlanResponse = {
   children: Task[];
   dispatch_errors: PlanDispatchFailure[];
+  mode?: "repo" | "multi-repo";
+  task?: Task;
+  dispatch?: { address: string; worktreePath: string; branch: string };
+};
+
+export type TaskAgreementsResponse = {
+  current: TaskAgreement | null;
+  agreements: TaskAgreement[];
 };
 
 export type BenchmarkJudgeConf = {

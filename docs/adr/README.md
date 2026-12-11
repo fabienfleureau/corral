@@ -50,7 +50,7 @@ They are required when a change makes or revisits such a decision.
 | [0039](0039-cool-slate-dark-theme.md) | Proposed | Dark theme maps onto omnigent's dark tokens: near-black slate grounds, near-white primary, blue accent |
 | [0040](0040-finished-task-keeps-its-session.md) | Proposed | Releasing a finished task's worktree archives its session instead of deleting it, and the inbox stops linking to a session the backend no longer has |
 | [0041](0041-model-harness-benchmarks.md) | Accepted | Native model/harness benchmarks in isolated `benchmark_*` tables, throwaway detached worktrees, and blind multi-judge LLM-as-Judge scoring |
-| [0042](0042-unified-task-workflow.md) | Proposed | Unified composable task workflow replacing Code change, Multi-repo, and Grill me with staged execution and upfront decision-making |
+| [0042](0042-unified-task-workflow.md) | Accepted | Unified composable task workflow replacing Code change, Multi-repo, and Grill me with staged execution and upfront decision-making |
 
 Records 0001 and 0002 predate this index and retain their original concise text.
 Their status here reflects the repository's existing product rules.

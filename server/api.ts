@@ -34,7 +34,7 @@ import { KPI_IDS } from "../shared/kpis.ts";
 import { KpiMonitor, parseOneTimeInstruction } from "./kpi.ts";
 import { ArtifactRequestError, artifactFavorite, kpiArtifactPrompt, parseArtifactRequest } from "./kpi-artifact.ts";
 import { isInterval } from "./analysis-schedule.ts";
-import { DATA_NOT_INSTRUCTIONS, dispatchTask } from "./dispatch.ts";
+import { DATA_NOT_INSTRUCTIONS, dispatchTask, startBuildingSession, startPlanningSession } from "./dispatch.ts";
 import { checkAttachments, MAX_TASK_BODY_BYTES } from "./attachments.ts";
 import { MarkdownFileError, readMarkdownFile } from "./markdown-file.ts";
 import { logTaskEvent, oneLine, promptData } from "./task-events.ts";
@@ -42,9 +42,10 @@ import { addRepo, gitRemoteUrls, gitToplevel, importFingerprint, importPreview, 
 import { matchRepoForPull } from "./repo-match.ts";
 import { startSyncAllPrs, syncTaskPr, type PrDelivery } from "./pr.ts";
 import { cachedPulls, platformRateLimits, refreshPulls } from "./pulls.ts";
-import type { EpicLink, EpicTicket, Item, Repo, Task } from "./types.ts";
+import type { AgreementDecision, AgreementExit, EpicLink, EpicTicket, InterviewSettings, Item, Repo, Task, TaskAgreement, TaskWorkflow, WorkflowPreset, WorkspaceMode } from "./types.ts";
 import { PR_URL_RE, taskLabel } from "./types.ts";
-import { PlanConflictError, PlanDeliveryError, PlanError, approvePlan, isDirectory, listTaskPlanRevisions, requestPlanChanges, validatePlanReviewInput, validateSubtasks } from "./multi-repo.ts";
+import { buildChildSummary, defaultInterviewSettings, detectWorkspace, effectiveStage, effectiveWorkspaceMode, normalizeChallengeDepth, parseChecklistStatus, parseInterviewSettings, readWorkflow, resolveChallengeDepth, syncMultiRepoParent, validatePresetForWorkspace } from "./workflow.ts";
+import { PlanConflictError, PlanDeliveryError, PlanError, approvePlan, isDirectory, isPlanningCapable, listTaskPlanRevisions, requestPlanChanges, validateAgentPlan, validatePlanReviewInput, validateSubtasks } from "./multi-repo.ts";
 import { DEFAULT_PRICES, USAGE_RANGES, UsageScanner, attachQuotaPredictions, buildReport, claudeQuota, codexQuota, defaultSources, GoQuotaCache, usageSince, type AgentQuota, type UsageRange } from "./usage.ts";
 import { DEFAULT_MAX_CONCURRENT_TASKS, epicCapMessage, epicConcurrency } from "./epic-cap.ts";
 import { epicUsageRows } from "./epic-usage.ts";
@@ -597,25 +598,50 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
   on("GET", "/api/progression", (_req, res) => json(res, 200, state.db.progression()));
 
   // ---- tasks ----
+  on("GET", "/api/workspace/detect", (_req, res, { url }) => {
+    const path = url.searchParams.get("path") ?? "";
+    json(res, 200, detectWorkspace(path, state.db));
+  });
+
   on("GET", "/api/tasks", async (_req, res, { url }) => {
     const status = url.searchParams.get("status") ?? undefined;
     const tasks = state.db.listTasks(status as never);
+    const allTasks = status ? state.db.listTasks() : tasks;
+    const childrenByParent = new Map<string, Task[]>();
+    for (const t of allTasks) {
+      if (!t.parent_task_id) continue;
+      const list = childrenByParent.get(t.parent_task_id) ?? [];
+      list.push(t);
+      childrenByParent.set(t.parent_task_id, list);
+    }
+    const openQuestionTaskIds = new Set(
+      state.db.listItems({ status: "open", kind: "question" })
+        .map((i) => i.task_id)
+        .filter((id): id is string => Boolean(id)),
+    );
     const facts = await taskSessionFacts(state, tasks);
     const attachments = state.db.attachmentCounts();
     json(res, 200, tasks.map((task) => {
       const fact = task.terminal_address ? facts.get(task.terminal_address) : undefined;
+      const children = childrenByParent.get(task.id);
       return {
         ...task,
         session_model: fact?.model ?? null,
         session_reasoning: fact?.reasoning ?? null,
         ...(fact?.todos?.length ? { session_todos: fact.todos } : {}),
+        ...(children?.length ? { child_summary: buildChildSummary(children, openQuestionTaskIds) } : {}),
         attachment_count: attachments.get(task.id) ?? 0,
       };
     }));
   });
 
   on("POST", "/api/tasks", (req, res, { body }) => {
-    const b = body as Partial<Task> & { attachments?: unknown };
+    const b = body as Partial<Task> & {
+      attachments?: unknown;
+      workflow?: Partial<TaskWorkflow>;
+      preset?: WorkflowPreset;
+      workspace_mode?: WorkspaceMode;
+    };
     const kind = b?.kind ?? "code";
     if (kind !== "code" && kind !== "review" && kind !== "spec" && kind !== "ops" && kind !== "grill" && kind !== "grill-docs") return json(res, 400, { error: "kind must be code, review, spec, ops, grill or grill-docs" });
     if (kind === "spec" || kind === "ops") {
@@ -630,6 +656,30 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     // Checked before anything is stored: a bad file must not leave a task behind.
     const attached = checkAttachments(b?.attachments);
     if (!attached.ok) return json(res, attached.status, { error: attached.error });
+    const repoPath = b.repo_path ?? "";
+    const detected = repoPath.trim() ? detectWorkspace(repoPath.trim(), state.db) : null;
+    const rawPreset = b.workflow?.preset ?? b.preset;
+    let workflow: TaskWorkflow | null = null;
+    let workspaceMode: WorkspaceMode | null = b.workspace_mode ?? null;
+    if (kind === "code") {
+      const preset: WorkflowPreset = rawPreset === "plan" || rawPreset === "interview" || rawPreset === "direct" ? rawPreset : "direct";
+      if (!workspaceMode && detected?.mode) workspaceMode = detected.mode;
+      if (workspaceMode && (rawPreset !== undefined || b.workspace_mode !== undefined)) {
+        const mismatch = validatePresetForWorkspace(preset, workspaceMode);
+        if (mismatch) return json(res, 400, { error: mismatch });
+      }
+      workflow = {
+        preset,
+        ...(b.workflow?.challenge_depth ? { challenge_depth: normalizeChallengeDepth(b.workflow.challenge_depth) } : {}),
+        ...(b.workflow?.docs_only !== undefined ? { docs_only: Boolean(b.workflow.docs_only) } : {}),
+      };
+    } else if (kind === "spec") {
+      workspaceMode = workspaceMode ?? "multi-repo";
+      workflow = { preset: "plan" };
+    } else if (kind === "grill" || kind === "grill-docs") {
+      workspaceMode = workspaceMode ?? detected?.mode ?? "folder";
+      workflow = { preset: "interview", docs_only: kind === "grill-docs" };
+    }
     const now = Date.now();
     const task: Task = {
       id: randomUUID(),
@@ -637,7 +687,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       title: b.title?.trim() || (kind === "review" ? `Review ${prUrl}` : ""),
       prompt: b.prompt ?? "",
       kind,
-      repo_path: b.repo_path ?? "",
+      repo_path: repoPath,
       target: b.target ?? "",
       target_state: "suggested",
       model: b.model?.trim() || null,
@@ -651,6 +701,9 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       jira_parent_key: b.jira_parent_key ?? null,
       pr_url: kind === "review" ? prUrl : null,
       pr_meta: null,
+      stage: workflow ? "draft" : null,
+      workspace_mode: workspaceMode,
+      workflow_json: workflow ? JSON.stringify(workflow) : null,
       status: "open",
       terminal_address: null,
       exit_code: null,
@@ -888,9 +941,13 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       state.hub.broadcast("epic.updated", state.db.getEpic(updated.epic_id));
     }
     if (status === "done" || status === "archived") {
+      if (task.stage && updated.stage !== "done") {
+        state.db.updateTask(task.id, { stage: "done" });
+      }
       const address = updated.terminal_address ?? task.terminal_address;
       if (address) state.capture?.cancelStoppedRetries?.(address);
       await cleanupFinishedTask(state.db, state.backend, task.id, { hub: state.hub, reason: `status-${status}` });
+      syncMultiRepoParent(state.db, state.hub, state.db.getTask(task.id));
     }
     json(res, 200, state.db.getTask(task.id));
   });
@@ -1090,16 +1147,46 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
   on("POST", "/api/tasks/:id/approve-plan", async (_req, res, { params, body }) => {
     const task = state.db.getTask(params.id);
     if (!task) return json(res, 404, { error: "task not found" });
-    const rawRevisionId = (body as { revision_id?: unknown } | undefined)?.revision_id;
-    const revisionId = typeof rawRevisionId === "string" && rawRevisionId.trim() ? rawRevisionId.trim() : undefined;
+    const b = (body ?? {}) as {
+      revision_id?: unknown;
+      target?: unknown;
+      agent?: unknown;
+      model?: unknown;
+      reasoning?: unknown;
+      review?: unknown;
+    };
+    const revisionId = typeof b.revision_id === "string" && b.revision_id.trim() ? b.revision_id.trim() : undefined;
+    const overrides = {
+      revisionId,
+      ...(typeof b.target === "string" && b.target.trim() ? { target: b.target.trim() } : {}),
+      ...(b.agent !== undefined ? { agent: typeof b.agent === "string" && b.agent.trim() ? b.agent.trim() : null } : {}),
+      ...(b.model !== undefined ? { model: typeof b.model === "string" && b.model.trim() ? b.model.trim() : null } : {}),
+      ...(b.reasoning !== undefined ? { reasoning: typeof b.reasoning === "string" && b.reasoning.trim() ? b.reasoning.trim() : null } : {}),
+      ...(b.review !== undefined ? { review: typeof b.review === "string" && b.review.trim() ? b.review.trim() : null } : {}),
+    };
     try {
-      const result = await approvePlan(state.db, state.hub, task, revisionId, (child, target) =>
-        dispatchTask(state.db, state.cfg, state.backend, child, target, {
-          agent: child.agent ?? null,
-          model: child.model ?? null,
-          reasoning: child.reasoning ?? null,
-          jira: state.jira ?? null,
-        }),
+      const result = await approvePlan(
+        state.db,
+        state.hub,
+        task,
+        overrides,
+        (child, target) =>
+          dispatchTask(state.db, state.cfg, state.backend, child, target, {
+            agent: child.agent ?? null,
+            model: child.model ?? null,
+            reasoning: child.reasoning ?? null,
+            jira: state.jira ?? null,
+          }),
+        (monoTask, monoOverrides) =>
+          startBuildingSession(state.db, state.cfg, state.backend, state.hub, monoTask, {
+            mode: "build",
+            target: monoOverrides.target,
+            agent: monoOverrides.agent,
+            model: monoOverrides.model,
+            reasoning: monoOverrides.reasoning,
+            review: monoOverrides.review,
+            jira: state.jira ?? null,
+          }),
       );
       json(res, 200, result);
     } catch (err) {
@@ -1113,6 +1200,124 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       if (err instanceof PlanError) return json(res, 400, { error: err.message });
       json(res, 500, { error: String(err) });
     }
+  });
+
+  on("GET", "/api/tasks/:id/agreements", (_req, res, { params }) => {
+    const task = state.db.getTask(params.id);
+    if (!task) return json(res, 404, { error: "task not found" });
+    const agreements = state.db.listTaskAgreements(task.id);
+    json(res, 200, {
+      current: agreements[agreements.length - 1] ?? null,
+      agreements,
+    });
+  });
+
+  on("POST", "/api/tasks/:id/confirm-agreement", async (_req, res, { params, body }) => {
+    const task = state.db.getTask(params.id);
+    if (!task) return json(res, 404, { error: "task not found" });
+    const agreement = state.db.getLatestTaskAgreement(task.id);
+    if (!agreement) return json(res, 400, { error: "task has no agreement yet" });
+    const b = (body ?? {}) as {
+      next?: unknown;
+      target?: unknown;
+      agent?: unknown;
+      model?: unknown;
+      reasoning?: unknown;
+      review?: unknown;
+    };
+    const next = b.next;
+    if (next !== "finish" && next !== "docs" && next !== "plan" && next !== "build") {
+      return json(res, 400, { error: "next must be finish, docs, plan, or build" });
+    }
+    const mode = effectiveWorkspaceMode(task, state.db);
+    if (next === "build" && mode !== "repo") {
+      return json(res, 400, { error: "Build directly is only available for single git repo workspaces" });
+    }
+    if (next === "plan" && mode === "folder") {
+      return json(res, 400, { error: "Generate plan requires a git repo or multi-repo workspace" });
+    }
+    const overrides = {
+      ...(typeof b.target === "string" && b.target.trim() ? { target: b.target.trim() } : {}),
+      ...(b.agent !== undefined ? { agent: typeof b.agent === "string" && b.agent.trim() ? b.agent.trim() : null } : {}),
+      ...(b.model !== undefined ? { model: typeof b.model === "string" && b.model.trim() ? b.model.trim() : null } : {}),
+      ...(b.reasoning !== undefined ? { reasoning: typeof b.reasoning === "string" && b.reasoning.trim() ? b.reasoning.trim() : null } : {}),
+      ...(b.review !== undefined ? { review: typeof b.review === "string" && b.review.trim() ? b.review.trim() : null } : {}),
+    };
+    const now = Date.now();
+    try {
+      let dispatch: { address: string; worktreePath: string; branch: string } | undefined;
+      if (next === "finish") {
+        state.db.updateTask(task.id, { status: "done", stage: "done", outcome: "reported" });
+        state.db.recordMetric("task.done", task.id, { how: "agreement_finish", outcome: "reported" });
+        const finished = state.db.getTask(task.id);
+        if (finished) state.hub.broadcast("task.updated", finished);
+      } else if (next === "docs") {
+        dispatch = await startBuildingSession(state.db, state.cfg, state.backend, state.hub, task, {
+          mode: "docs",
+          ...overrides,
+          jira: state.jira ?? null,
+        });
+      } else if (next === "plan") {
+        dispatch = await startPlanningSession(state.db, state.cfg, state.backend, state.hub, task, overrides);
+      } else if (next === "build") {
+        dispatch = await startBuildingSession(state.db, state.cfg, state.backend, state.hub, task, {
+          mode: "build",
+          ...overrides,
+          jira: state.jira ?? null,
+        });
+      }
+      state.db.updateTaskAgreement(agreement.id, { chosen_next: next });
+      for (const item of state.db.listOpenItemsForTask(task.id, "agreement")) {
+        state.db.updateItem(item.id, { status: "resolved", resolved_ms: now });
+        state.hub.broadcast("item.updated", state.db.getItem(item.id));
+      }
+      logTaskEvent(state.db, task.id, "session", `Agreement v${agreement.version} confirmed → ${next}`, {
+        agreement_id: agreement.id,
+        next,
+      });
+      json(res, 200, { ok: true, next, task: state.db.getTask(task.id), ...(dispatch ? { dispatch } : {}) });
+    } catch (err) {
+      json(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  on("POST", "/api/tasks/:id/request-agreement-changes", async (_req, res, { params, body }) => {
+    const task = state.db.getTask(params.id);
+    if (!task) return json(res, 404, { error: "task not found" });
+    const agreement = state.db.getLatestTaskAgreement(task.id);
+    if (!agreement) return json(res, 400, { error: "task has no agreement yet" });
+    const note = typeof (body as { note?: unknown } | undefined)?.note === "string"
+      ? (body as { note: string }).note.trim()
+      : "";
+    if (!note) return json(res, 400, { error: "note is required" });
+    const openItem = state.db.findOpenItemForTask(task.id, "agreement");
+    const address = task.terminal_address || openItem?.source_ref || null;
+    if (!address) return json(res, 409, { error: "No active agent session for this task." });
+    const prompt = [
+      `The human requested changes to Agreement v${agreement.version} (${agreement.headline}).`,
+      "",
+      note,
+      "",
+      'Continue the interview or update the Agreement, then submit a revised `POST /api/reports` with `kind: "agreement"`. Do not edit repository files.',
+    ].join("\n");
+    try {
+      await state.backend.send(address, prompt);
+    } catch (err) {
+      return json(res, 502, { error: `Failed to send agreement feedback: ${err instanceof Error ? err.message : String(err)}` });
+    }
+    state.db.updateTask(task.id, { stage: "interview" });
+    const updatedTask = state.db.getTask(task.id);
+    if (updatedTask) state.hub.broadcast("task.updated", updatedTask);
+    let updatedItem: Item | null = null;
+    if (openItem) {
+      state.db.updateItem(openItem.id, { handling: 1, snooze_until_ms: null });
+      updatedItem = state.db.getItem(openItem.id);
+      if (updatedItem) state.hub.broadcast("item.updated", updatedItem);
+    }
+    logTaskEvent(state.db, task.id, "session", `Requested changes on Agreement v${agreement.version}`, {
+      agreement_id: agreement.id,
+    });
+    json(res, 200, { ok: true, item: updatedItem, sent_to: address });
   });
 
   on("POST", "/api/tasks/:id/cleanup", async (req, res, { params }) => {
@@ -1184,15 +1389,100 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       until_ms?: unknown;
       wake_at?: unknown;
       note?: unknown;
+      checklist_status?: unknown;
+      /** Passive build progress (kind "progress"): step counter against agent_plan. */
+      completed?: unknown;
+      total?: unknown;
+      current_step?: unknown;
     };
-    if (b.kind === "plan") {
-      const planBody = body as { subtasks?: unknown; contract?: string };
+    if (b.kind === "progress") {
       const task = b.task_id ? state.db.getTask(b.task_id) : null;
-      if (!task || task.kind !== "spec") return json(res, 400, { error: "a plan report needs the task_id of a spec task" });
-      if (!b.title || !planBody.contract?.trim()) return json(res, 400, { error: "title and contract required" });
+      if (!task) return json(res, 400, { error: "a progress report needs a valid task_id" });
+      const completed = typeof b.completed === "number" && Number.isFinite(b.completed) ? Math.floor(b.completed) : -1;
+      const total = typeof b.total === "number" && Number.isFinite(b.total) ? Math.floor(b.total) : 0;
+      if (completed < 0 || total <= 0 || completed > total) {
+        return json(res, 400, { error: "completed (>= 0) and total (> 0, >= completed) are required" });
+      }
+      const current_step = typeof b.current_step === "string" && b.current_step.trim() ? b.current_step.trim().slice(0, 200) : undefined;
+      const progress = {
+        completed,
+        total,
+        ...(current_step ? { current_step } : {}),
+        updated_ms: Date.now(),
+      };
+      state.db.updateTask(task.id, { progress_json: JSON.stringify(progress) });
+      const updated = state.db.getTask(task.id);
+      if (updated) state.hub.broadcast("task.updated", updated);
+      return json(res, 200, { ok: true, progress });
+    }
+    if (b.kind === "agreement") {
+      const ag = body as {
+        task_id?: string;
+        headline?: unknown;
+        decisions?: unknown;
+        out_of_scope?: unknown;
+        risks?: unknown;
+        recommended_next?: unknown;
+      };
+      const task = ag.task_id ? state.db.getTask(ag.task_id) : null;
+      if (!task) return json(res, 400, { error: "an agreement report needs a valid task_id" });
+      const headline = typeof ag.headline === "string" ? ag.headline.trim() : "";
+      if (!headline) return json(res, 400, { error: "headline is required" });
+      if (!Array.isArray(ag.decisions)) return json(res, 400, { error: "decisions must be an array" });
+      const decisions: AgreementDecision[] = [];
+      for (const entry of ag.decisions) {
+        if (!entry || typeof entry !== "object") continue;
+        const d = entry as Record<string, unknown>;
+        const domain = typeof d.domain === "string" ? d.domain.trim() : "";
+        const summary = typeof d.summary === "string" ? d.summary.trim() : "";
+        const decided_by = d.decided_by === "recommended" || d.decided_by === "delegated" ? d.decided_by : "human";
+        if (domain && summary) decisions.push({ domain, summary, decided_by });
+      }
+      const out_of_scope = typeof ag.out_of_scope === "string" ? ag.out_of_scope : "";
+      const risks = typeof ag.risks === "string" ? ag.risks : "";
+      const rec = ag.recommended_next;
+      const recommended_next: AgreementExit | null =
+        rec === "finish" || rec === "docs" || rec === "plan" || rec === "build" ? rec : null;
+      const { agreement, item } = await state.capture.createAgreement(task.id, {
+        headline,
+        decisions,
+        out_of_scope,
+        risks,
+        recommended_next,
+      });
+      return json(res, 200, { ...item, agreement });
+    }
+    if (b.kind === "plan") {
+      const planBody = body as { subtasks?: unknown; contract?: string; human_plan?: string; agent_plan?: unknown };
+      const task = b.task_id ? state.db.getTask(b.task_id) : null;
+      if (!task || !isPlanningCapable(task)) {
+        return json(res, 400, { error: "a plan report needs the task_id of a planning task" });
+      }
+      if (!b.title?.trim()) return json(res, 400, { error: "title is required" });
       try {
-        const subtasks = validateSubtasks(task.repo_path, planBody.subtasks);
-        const item = await state.capture.createPlan(task.id, b.title, { contract: planBody.contract, subtasks });
+        const mode = effectiveWorkspaceMode(task, state.db);
+        const humanPlan = typeof planBody.human_plan === "string" ? planBody.human_plan.trim() : "";
+        const agentPlan = validateAgentPlan(planBody.agent_plan);
+        if (mode === "multi-repo") {
+          if (!planBody.contract?.trim()) return json(res, 400, { error: "title and contract required" });
+          const subtasks = validateSubtasks(task.repo_path, planBody.subtasks);
+          const item = await state.capture.createPlan(task.id, b.title, {
+            ...(humanPlan ? { human_plan: humanPlan } : {}),
+            ...(agentPlan.length ? { agent_plan: agentPlan } : {}),
+            contract: planBody.contract,
+            subtasks,
+          });
+          return json(res, 200, item);
+        }
+        if (!humanPlan && !planBody.contract?.trim()) {
+          return json(res, 400, { error: "human_plan is required for mono-repo plans" });
+        }
+        const item = await state.capture.createPlan(task.id, b.title, {
+          human_plan: humanPlan || planBody.contract?.trim() || "",
+          agent_plan: agentPlan,
+          contract: planBody.contract?.trim() ?? "",
+          subtasks: [],
+        });
         return json(res, 200, item);
       } catch (err) {
         if (err instanceof PlanConflictError) {
@@ -1222,6 +1512,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       });
       return json(res, 200, item);
     }
+    const checklistStatus = parseChecklistStatus(b.checklist_status);
     const item = await state.capture.createStructuredQuestion({
       kind: b.kind ?? "question",
       taskId: b.task_id ?? null,
@@ -1229,6 +1520,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       title: b.title,
       body: b.body,
       options: Array.isArray(b.options) ? b.options.filter((o) => typeof o === "string").slice(0, 8) : undefined,
+      checklistStatus,
     });
     json(res, 200, item);
   });
@@ -2161,6 +2453,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       assistant: cfg.assistant[0],
       backend: state.backend.name,
       models: state.cfg.models ?? {},
+      interview: state.cfg.interview ?? defaultInterviewSettings(),
       omnigentUrl: cfg.omnigent.baseUrl,
       jiraConfigured: state.jira.configured,
       jiraJql: cfg.jira.jql,
@@ -2169,7 +2462,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
   });
 
   on("PUT", "/api/config", (req, res, { body }) => {
-    const b = body as { jira?: Record<string, string>; assistant?: string[]; agents?: Record<string, string[]>; favorites?: unknown; models?: unknown; reviewers?: unknown };
+    const b = body as { jira?: Record<string, string>; assistant?: string[]; agents?: Record<string, string[]>; favorites?: unknown; models?: unknown; reviewers?: unknown; interview?: unknown };
     if (b.favorites !== undefined) {
       try { b.favorites = parseFavorites(b.favorites); } catch { return json(res, 400, { error: "Invalid favorites" }); }
     }
@@ -2178,6 +2471,9 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     }
     if (b.models !== undefined) {
       try { b.models = parseCatalog(b.models); } catch (err) { return json(res, 400, { error: err instanceof Error ? err.message : String(err) }); }
+    }
+    if (b.interview !== undefined) {
+      try { b.interview = parseInterviewSettings(b.interview); } catch (err) { return json(res, 400, { error: err instanceof Error ? err.message : String(err) }); }
     }
     if (b.jira) Object.assign(state.cfg.jira, b.jira);
     if (b.assistant) state.cfg.assistant = b.assistant;
@@ -2196,6 +2492,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     if (b.favorites !== undefined) state.cfg.favorites = b.favorites as import("./favorites.ts").Favorite[];
     if (b.reviewers !== undefined) state.cfg.reviewers = b.reviewers as Reviewer[];
     if (b.models !== undefined) state.cfg.models = b.models as import("./model-catalog.ts").ModelCatalog;
+    if (b.interview !== undefined) state.cfg.interview = b.interview as InterviewSettings;
     json(res, 200, { ok: true });
   });
 

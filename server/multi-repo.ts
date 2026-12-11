@@ -10,8 +10,9 @@ import type { Db } from "./db.ts";
 import type { Hub } from "./capture.ts";
 import { addRepo, gitToplevel } from "./repos.ts";
 import { logTaskEvent } from "./task-events.ts";
-import type { Item, PlanReview, PlanReviewComment, PlanRevision, PlanSubtask, Task, TaskSpec } from "./types.ts";
+import type { AgentPlanStep, Item, PlanReview, PlanReviewComment, PlanRevision, PlanSubtask, Task, TaskSpec } from "./types.ts";
 import type { WorkerBackend } from "./worker.ts";
+import { effectiveWorkspaceMode, readWorkflow } from "./workflow.ts";
 
 export const MAX_SUBTASKS = 12;
 
@@ -38,6 +39,33 @@ export function readSpec(task: Pick<Task, "spec">): TaskSpec | null {
   } catch {
     return null;
   }
+}
+
+export function isPlanningCapable(task: Pick<Task, "kind" | "stage" | "workflow_json" | "spec">): boolean {
+  if (task.kind === "spec") return true;
+  if (task.stage === "planning" || task.stage === "awaiting_approval") return true;
+  if (readWorkflow(task).preset === "plan") return true;
+  return readSpec(task) !== null;
+}
+
+export function validateAgentPlan(raw: unknown): AgentPlanStep[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new PlanError("agent_plan must be an array");
+  const out: AgentPlanStep[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string") {
+      const step = entry.trim();
+      if (step) out.push({ step });
+      continue;
+    }
+    if (!entry || typeof entry !== "object") throw new PlanError("each agent_plan step must be an object or string");
+    const e = entry as { step?: unknown; verify?: unknown };
+    const step = typeof e.step === "string" ? e.step.trim() : "";
+    if (!step) throw new PlanError("each agent_plan step needs a non-empty step");
+    const verify = typeof e.verify === "string" && e.verify.trim() ? e.verify.trim() : undefined;
+    out.push(verify ? { step, verify } : { step });
+  }
+  return out;
 }
 
 export function isDirectory(path: string): boolean {
@@ -92,10 +120,27 @@ export function validateSubtasks(folder: string, raw: unknown): PlanSubtask[] {
 
 /** The human-readable plan shown in the inbox item. */
 export function planMarkdown(spec: TaskSpec): string {
-  const lines = ["## Contract", "", spec.contract.trim(), "", "## Sub-tasks", ""];
-  spec.subtasks.forEach((s, i) => {
-    lines.push(`### ${i + 1}. ${s.title} — \`${s.repo}\``, "", s.prompt.trim(), "");
-  });
+  const lines: string[] = [];
+  if (spec.human_plan?.trim()) {
+    lines.push("## Human plan", "", spec.human_plan.trim(), "");
+  }
+  if (spec.agent_plan?.length) {
+    lines.push("## Agent plan", "");
+    spec.agent_plan.forEach((s, i) => {
+      lines.push(`${i + 1}. ${s.step}`);
+      if (s.verify?.trim()) lines.push(`   - Verify: ${s.verify.trim()}`);
+    });
+    lines.push("");
+  }
+  if (spec.contract.trim()) {
+    lines.push("## Contract", "", spec.contract.trim(), "");
+  }
+  if (spec.subtasks.length > 0) {
+    lines.push("## Sub-tasks", "");
+    spec.subtasks.forEach((s, i) => {
+      lines.push(`### ${i + 1}. ${s.title} — \`${s.repo}\``, "", s.prompt.trim(), "");
+    });
+  }
   return lines.join("\n").trimEnd();
 }
 
@@ -123,7 +168,7 @@ export function listTaskPlanRevisions(db: Db, task: Task): {
   revisions: PlanRevision[];
   reviews: PlanReview[];
 } {
-  if (task.kind !== "spec") throw new PlanError("only spec tasks have plan revisions");
+  if (!isPlanningCapable(task)) throw new PlanError("only planning tasks have plan revisions");
   const spec = readSpec(task);
   let revisions = db.listPlanRevisions(task.id);
   if (revisions.length === 0 && spec) {
@@ -132,6 +177,8 @@ export function listTaskPlanRevisions(db: Db, task: Task): {
       task_id: task.id,
       version: spec.version ?? 1,
       title: task.title || "Plan",
+      human_plan: spec.human_plan ?? "",
+      agent_plan: spec.agent_plan ?? [],
       contract: spec.contract,
       subtasks: spec.subtasks,
       markdown: planMarkdown(spec),
@@ -139,7 +186,8 @@ export function listTaskPlanRevisions(db: Db, task: Task): {
     }];
   }
   const current_revision_id = revisions[revisions.length - 1]?.id ?? null;
-  const approved_revision_id = spec?.children?.length ? (spec.revision_id ?? current_revision_id) : null;
+  const approved = Boolean(spec?.children?.length || spec?.approved_at_ms);
+  const approved_revision_id = approved ? (spec?.revision_id ?? current_revision_id) : null;
   return {
     current_revision_id,
     approved_revision_id,
@@ -206,12 +254,12 @@ export async function requestPlanChanges(
   parent: Task,
   input: { revisionId: string; note: string; comments: PlanReviewComment[] },
 ): Promise<{ review: PlanReview; item: Item | null; sent_to: string }> {
-  if (parent.kind !== "spec") throw new PlanError("only spec tasks have a plan");
+  if (!isPlanningCapable(parent)) throw new PlanError("only planning tasks have a plan");
   const spec = readSpec(parent);
-  if (!spec) throw new PlanError("the spec task has no plan yet");
+  if (!spec) throw new PlanError("this task has no plan yet");
   const currentRevisionId = spec.revision_id ?? `legacy-${parent.id}`;
   const currentVersion = spec.version ?? 1;
-  if (spec.children?.length) {
+  if (spec.children?.length || spec.approved_at_ms) {
     throw new PlanConflictError("this plan was already approved", { currentRevisionId, currentVersion });
   }
   if (input.revisionId !== currentRevisionId) {
@@ -241,6 +289,11 @@ export async function requestPlanChanges(
     created_ms: now,
   };
   db.insertPlanReview(review);
+  if (parent.stage) {
+    db.updateTask(parent.id, { stage: "planning" });
+    const updatedTask = db.getTask(parent.id);
+    if (updatedTask) hub.broadcast("task.updated", updatedTask);
+  }
   let updatedItem: Item | null = null;
   if (openItem) {
     db.updateItem(openItem.id, { handling: 1, snooze_until_ms: null, updated_ms: now });
@@ -263,48 +316,90 @@ export interface PlanDispatchFailure {
 }
 
 export interface ApprovePlanResult {
+  mode: "repo" | "multi-repo";
   children: Task[];
   dispatch_errors: PlanDispatchFailure[];
+  task?: Task;
+  dispatch?: { address: string; worktreePath: string; branch: string };
+}
+
+export interface ApprovePlanOverrides {
+  revisionId?: string;
+  target?: string;
+  agent?: string | null;
+  model?: string | null;
+  reasoning?: string | null;
+  review?: string | null;
 }
 
 /**
- * Create and dispatch one code task per proposed sub-task and complete the spec task.
- * Idempotent per spec: a second approval is refused.
+ * Approve a plan revision:
+ * - Multi-repo: create and dispatch one code task per proposed sub-task, and
+ *   keep the parent in `stage: "building"` aggregating child progress (ADR 0042).
+ * - Mono-repo: create the worktree on demand and start a Building session
+ *   seeded with the approved plan (ADR 0042).
+ * Idempotent per plan: a second approval is refused.
  */
 export async function approvePlan(
   db: Db,
   hub: Hub,
   parent: Task,
-  revisionId: string | undefined,
+  revisionIdOrOpts: string | ApprovePlanOverrides | undefined,
   dispatchChild: (child: Task, target: string) => Promise<unknown>,
+  startMonoRepoBuild?: (task: Task, overrides: ApprovePlanOverrides) => Promise<{ address: string; worktreePath: string; branch: string }>,
 ): Promise<ApprovePlanResult> {
-  if (parent.kind !== "spec") throw new PlanError("only spec tasks have a plan");
+  const opts: ApprovePlanOverrides = typeof revisionIdOrOpts === "string" || revisionIdOrOpts === undefined
+    ? { revisionId: revisionIdOrOpts }
+    : revisionIdOrOpts;
+  if (!isPlanningCapable(parent)) throw new PlanError("only planning tasks have a plan");
   const spec = readSpec(parent);
-  if (!spec) throw new PlanError("the spec task has no plan yet");
-  if (spec.children?.length) throw new PlanError("this plan was already approved");
+  if (!spec) throw new PlanError("this task has no plan yet");
+  if (spec.children?.length || spec.approved_at_ms) throw new PlanError("this plan was already approved");
   if (spec.revision_id) {
-    if (!revisionId) throw new PlanError("revision_id is required");
-    if (revisionId !== spec.revision_id) {
+    if (!opts.revisionId) throw new PlanError("revision_id is required");
+    if (opts.revisionId !== spec.revision_id) {
       throw new PlanConflictError("A newer plan revision arrived; review it before approving.", {
         currentRevisionId: spec.revision_id,
         currentVersion: spec.version ?? null,
       });
     }
   }
+  const now = Date.now();
+  const mode = effectiveWorkspaceMode(parent, db);
+  if (mode === "repo" && spec.subtasks.length === 0) {
+    if (!startMonoRepoBuild) throw new PlanError("mono-repo plan approval requires a build starter");
+    const stored: TaskSpec = { ...spec, approved_at_ms: now };
+    db.updateTask(parent.id, { spec: JSON.stringify(stored), stage: "approved" });
+    for (const item of db.listOpenItemsForTask(parent.id, "plan")) {
+      db.updateItem(item.id, { status: "resolved", resolved_ms: now });
+      hub.broadcast("item.updated", db.getItem(item.id));
+    }
+    const fresh = db.getTask(parent.id) ?? parent;
+    const dispatch = await startMonoRepoBuild(fresh, opts);
+    const updated = db.getTask(parent.id) ?? fresh;
+    hub.broadcast("task.updated", updated);
+    logTaskEvent(db, parent.id, "session", `Plan approved: started Building session`, {
+      ...(spec.revision_id ? { revision_id: spec.revision_id } : {}),
+      ...(spec.version ? { version: spec.version } : {}),
+      branch: dispatch.branch,
+      worktree: dispatch.worktreePath,
+    });
+    return { mode: "repo", children: [], dispatch_errors: [], task: updated, dispatch };
+  }
+
   // Re-validate: the folder may have changed since the agent reported.
   const subtasks = validateSubtasks(parent.repo_path, spec.subtasks);
-  const now = Date.now();
   const children: Task[] = subtasks.map((s) => ({
     id: randomUUID(),
     title: s.title,
     prompt: s.prompt,
     kind: "code",
     repo_path: realpathSync(resolve(parent.repo_path, s.repo)),
-    target: parent.target,
+    target: opts.target ?? parent.target,
     target_state: "suggested",
-    agent: parent.agent ?? null,
-    model: parent.model ?? null,
-    reasoning: parent.reasoning ?? null,
+    agent: opts.agent !== undefined ? opts.agent : (parent.agent ?? null),
+    model: opts.model !== undefined ? opts.model : (parent.model ?? null),
+    reasoning: opts.reasoning !== undefined ? opts.reasoning : (parent.reasoning ?? null),
     base_branch: null,
     branch: null,
     worktree_path: null,
@@ -315,6 +410,9 @@ export async function approvePlan(
     pr_url: null,
     pr_meta: null,
     parent_task_id: parent.id,
+    stage: "draft",
+    workspace_mode: "repo",
+    workflow_json: JSON.stringify({ preset: "direct" }),
     status: "open",
     terminal_address: null,
     exit_code: null,
@@ -332,8 +430,8 @@ export async function approvePlan(
     });
     hub.broadcast("task.updated", child);
   }
-  const stored: TaskSpec = { ...spec, subtasks, children: children.map((c) => c.id) };
-  db.updateTask(parent.id, { spec: JSON.stringify(stored), status: "done" });
+  const stored: TaskSpec = { ...spec, subtasks, children: children.map((c) => c.id), approved_at_ms: now };
+  db.updateTask(parent.id, { spec: JSON.stringify(stored), status: "dispatched", stage: "building" });
   for (const item of db.listOpenItemsForTask(parent.id, "plan")) {
     db.updateItem(item.id, { status: "resolved", resolved_ms: now });
     hub.broadcast("item.updated", db.getItem(item.id));
@@ -385,5 +483,5 @@ export async function approvePlan(
     ...(spec.version ? { version: spec.version } : {}),
   });
 
-  return { children: finalChildren, dispatch_errors };
+  return { mode: "multi-repo", children: finalChildren, dispatch_errors, task: db.getTask(parent.id) ?? parent };
 }

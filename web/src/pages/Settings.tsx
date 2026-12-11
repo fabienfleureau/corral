@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
-import type { Config, Context, EffortFacts, Favorite, ModelFacts, ModelCatalog, Repo, Retention, Reviewer } from "../types";
+import type { ChallengeDepth, ChallengeDomain, ChallengeLevel, ChecklistTemplateItem, Config, Context, EffortFacts, Favorite, InterviewSettings, ModelFacts, ModelCatalog, Repo, Retention, Reviewer } from "../types";
 import { RETENTIONS, retentionLabel } from "../model-indicators";
 import { CONTEXTS } from "../favorite-context";
 import { EMPTY_REVIEWER_DRAFT, REVIEWER_KINDS, draftToReviewer, isDelegate, reviewerBlocked, reviewerOptionLabel, reviewerSummary, reviewerToDraft } from "../reviewers";
@@ -119,6 +119,7 @@ export function SettingsPage() {
             { key: "favorites", label: "Favorites" },
             { key: "reviewers", label: "Reviewers" },
             { key: "models", label: "Models" },
+            { key: "interview", label: "Interview" },
             { key: "jira", label: "Jira" },
             { key: "repos", label: "Repos" },
           ].map((s) => (
@@ -214,6 +215,12 @@ export function SettingsPage() {
             {section === "reviewers" ? <ReviewersSection /> : null}
             {section === "models" ? <ModelsSection /> : null}
             {section === "repos" ? <ReposSection /> : null}
+            {section === "interview" ? (
+              <InterviewSection
+                initial={config.interview}
+                onSaved={(next) => setConfig((prev) => (prev ? { ...prev, interview: next } : prev))}
+              />
+            ) : null}
 
             {section === "general" ? (
               <>
@@ -278,6 +285,201 @@ export function SettingsPage() {
         ) : null}
       </div>
     </div>
+  );
+}
+
+const DOMAIN_LABELS: Record<ChallengeDomain, string> = {
+  product: "Product",
+  ux: "UX/UI",
+  planning: "Planning",
+  technical: "Technical",
+};
+
+const LEVELS: ChallengeLevel[] = ["light", "balanced", "deep"];
+const DOMAINS: ChallengeDomain[] = ["product", "ux", "planning", "technical"];
+
+function InterviewSection({ initial, onSaved }: { initial?: InterviewSettings; onSaved: (next: InterviewSettings) => void }) {
+  const [depth, setDepth] = useState<ChallengeDepth>(
+    initial?.default_depth ?? { product: "balanced", ux: "balanced", planning: "balanced", technical: "balanced" },
+  );
+  const [repoDepths, setRepoDepths] = useState<Record<string, ChallengeDepth>>(initial?.repo_depths ?? {});
+  const [checklist, setChecklist] = useState<ChecklistTemplateItem[]>(initial?.checklist ?? []);
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const [overrideRepo, setOverrideRepo] = useState("");
+  const [newDomain, setNewDomain] = useState<ChallengeDomain>("product");
+  const [newAspect, setNewAspect] = useState("");
+  const [newPrompt, setNewPrompt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.listRepos().then(setRepos).catch(() => undefined);
+  }, []);
+
+  const save = async (nextSettings?: InterviewSettings) => {
+    setBusy(true);
+    setMsg(null);
+    setError(null);
+    const payload: InterviewSettings = nextSettings ?? { default_depth: depth, repo_depths: repoDepths, checklist };
+    try {
+      await api.putConfig({ interview: payload });
+      onSaved(payload);
+      setMsg("Interview settings saved.");
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addChecklistItem = () => {
+    const aspect = newAspect.trim();
+    const prompt = newPrompt.trim();
+    if (!aspect || !prompt) return;
+    setChecklist((prev) => [...prev, { id: `${newDomain}-${Date.now()}`, domain: newDomain, aspect, prompt }]);
+    setNewAspect("");
+    setNewPrompt("");
+  };
+
+  return (
+    <section className="panel-form interview-settings-section">
+      <h2 className="panel-title">Interview defaults</h2>
+      <p className="muted form-hint">Default Challenge depth per domain and the decision checklist injected into Interview tasks.</p>
+
+      <div className="depth-grid">
+        {DOMAINS.map((d) => (
+          <label key={d} className="field">
+            <span>{DOMAIN_LABELS[d]}</span>
+            <select
+              value={depth[d]}
+              onChange={(e) => setDepth((prev) => ({ ...prev, [d]: e.target.value as ChallengeLevel }))}
+              disabled={busy}
+            >
+              {LEVELS.map((lvl) => (
+                <option key={lvl} value={lvl}>{lvl[0].toUpperCase() + lvl.slice(1)}</option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
+
+      <h3 className="plan-section-heading">Per-repo depth overrides</h3>
+      <div className="field-row">
+        <label className="field">
+          <span>Add repo override</span>
+          <select value={overrideRepo} onChange={(e) => setOverrideRepo(e.target.value)} disabled={busy}>
+            <option value="">Choose a repo…</option>
+            {repos.filter((r) => !repoDepths[r.path]).map((r) => (
+              <option key={r.id} value={r.path}>{r.name} — {r.path}</option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          className="btn"
+          disabled={busy || !overrideRepo}
+          onClick={() => {
+            if (!overrideRepo) return;
+            setRepoDepths((prev) => ({ ...prev, [overrideRepo]: { ...depth } }));
+            setOverrideRepo("");
+          }}
+        >
+          Add override
+        </button>
+      </div>
+      {Object.entries(repoDepths).map(([path, rDepth]) => (
+        <div key={path} className="repo-depth-row">
+          <div className="repo-depth-head">
+            <code className="mono">{path}</code>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy}
+              onClick={() => setRepoDepths((prev) => {
+                const copy = { ...prev };
+                delete copy[path];
+                return copy;
+              })}
+            >
+              Remove
+            </button>
+          </div>
+          <div className="depth-grid">
+            {DOMAINS.map((d) => (
+              <label key={d} className="field">
+                <span>{DOMAIN_LABELS[d]}</span>
+                <select
+                  value={rDepth[d]}
+                  onChange={(e) => setRepoDepths((prev) => ({
+                    ...prev,
+                    [path]: { ...prev[path], [d]: e.target.value as ChallengeLevel },
+                  }))}
+                  disabled={busy}
+                >
+                  {LEVELS.map((lvl) => (
+                    <option key={lvl} value={lvl}>{lvl[0].toUpperCase() + lvl.slice(1)}</option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </div>
+        </div>
+      ))}
+
+      <h3 className="plan-section-heading">Decision checklist ({checklist.length})</h3>
+      <div className="checklist-editor">
+        {checklist.map((item, idx) => (
+          <div key={item.id} className="checklist-editor-row">
+            <select
+              aria-label={`Domain for ${item.aspect}`}
+              value={item.domain}
+              onChange={(e) => setChecklist((prev) => prev.map((c, i) => (i === idx ? { ...c, domain: e.target.value as ChallengeDomain } : c)))}
+              disabled={busy}
+            >
+              {DOMAINS.map((d) => <option key={d} value={d}>{DOMAIN_LABELS[d]}</option>)}
+            </select>
+            <input
+              aria-label={`Aspect ${idx + 1}`}
+              value={item.aspect}
+              onChange={(e) => setChecklist((prev) => prev.map((c, i) => (i === idx ? { ...c, aspect: e.target.value } : c)))}
+              disabled={busy}
+            />
+            <input
+              aria-label={`Prompt for ${item.aspect}`}
+              value={item.prompt}
+              onChange={(e) => setChecklist((prev) => prev.map((c, i) => (i === idx ? { ...c, prompt: e.target.value } : c)))}
+              disabled={busy}
+            />
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy}
+              onClick={() => setChecklist((prev) => prev.filter((_, i) => i !== idx))}
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+      </div>
+      <div className="checklist-editor-row">
+        <select aria-label="New checklist domain" value={newDomain} onChange={(e) => setNewDomain(e.target.value as ChallengeDomain)} disabled={busy}>
+          {DOMAINS.map((d) => <option key={d} value={d}>{DOMAIN_LABELS[d]}</option>)}
+        </select>
+        <input aria-label="New aspect name" value={newAspect} onChange={(e) => setNewAspect(e.target.value)} placeholder="Aspect (e.g. Auth)" disabled={busy} />
+        <input aria-label="New aspect prompt" value={newPrompt} onChange={(e) => setNewPrompt(e.target.value)} placeholder="Question or check prompt" disabled={busy} />
+        <button type="button" className="btn btn-sm" disabled={busy || !newAspect.trim() || !newPrompt.trim()} onClick={addChecklistItem}>Add</button>
+      </div>
+
+      {msg ? <p className="inline-ok" role="status">{msg}</p> : null}
+      {error ? <p className="inline-error" role="alert">{error}</p> : null}
+      <div className="form-foot">
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void save()}>
+          {busy ? <Spinner /> : null}
+          {busy ? "Saving…" : "Save interview settings"}
+        </button>
+      </div>
+    </section>
   );
 }
 

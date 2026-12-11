@@ -9,6 +9,8 @@ import { ActionIcon, Callout, ExternalLinkIcon, MetricChip, FocusIcon, JiraPill,
 import { Markdown } from "../markdown";
 import { ItemBody } from "../item-body";
 import { PlanView, type PlanStaleConflict } from "../PlanView";
+import { AgreementView } from "../AgreementView";
+import type { ChecklistStatusItem } from "../types";
 import { clearPlanDraft } from "../plan-draft";
 import { agentRunStatus, focusInboxItem, inProgressInboxItems, inProgressInboxTasks, isHandlingItem, isRepeatSnoozed, openInboxItems, selectedInboxItem, taskLocation, type AgentRunStatus } from "../inbox-selection";
 import { browserStorage, readInboxFocus, rememberInboxFocus } from "../inbox-focus";
@@ -295,6 +297,9 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const [planViewing, setPlanViewing] = useState<{ revisionId: string | null; version: number | null }>({ revisionId: null, version: null });
   const [planConflict, setPlanConflict] = useState<PlanStaleConflict | null>(null);
   const [approvePlanBusy, setApprovePlanBusy] = useState(false);
+  const [planOverrideTarget, setPlanOverrideTarget] = useState("");
+  const [planOverrideModel, setPlanOverrideModel] = useState("");
+  const [availableTargets, setAvailableTargets] = useState<string[]>([]);
   const [planNotice, setPlanNotice] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
   /** The task a fork or tangent dialog is open on, and what the last one did. */
   const [forkSource, setForkSource] = useState<Task | null>(null);
@@ -319,10 +324,16 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
     setTangentSource(task);
   }, []);
 
+  useEffect(() => {
+    api.getConfig().then((cfg) => setAvailableTargets(cfg.agents ?? [])).catch(() => undefined);
+  }, []);
+
   // A different item must not inherit a stale plan notice.
   useEffect(() => {
     setPlanConflict(null);
     setPlanViewing({ revisionId: null, version: null });
+    setPlanOverrideTarget("");
+    setPlanOverrideModel("");
   }, [selected?.id]);
 
   useEffect(() => {
@@ -646,16 +657,35 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
   const taskArtifact = useRequestArtifact(selectedTask);
   const selectedTaskLocation = taskLocation(selectedTask, repos);
   const linkedTaskLocation = taskLocation(linkedTask, repos);
+  const isInterviewTask = (t: Task | undefined | null): boolean => {
+    if (!t) return false;
+    if (t.kind === "grill" || t.kind === "grill-docs" || t.stage === "interview") return true;
+    if (t.workflow_json) {
+      try {
+        return (JSON.parse(t.workflow_json) as { preset?: string }).preset === "interview";
+      } catch { /* ignore */ }
+    }
+    return false;
+  };
   const grillSource = selected ? (selected.structured ? (selected.summary || selected.body) : selected.body) : "";
-  const grillRound = selected && linkedTask && (linkedTask.kind === "grill" || linkedTask.kind === "grill-docs") && !selected.elicitation
+  const grillRound = selected && isInterviewTask(linkedTask) && !selected.elicitation
     ? parseGrillRound(grillSource)
     : [];
+  const checklistItems: ChecklistStatusItem[] = (() => {
+    if (!selected?.checklist_status) return [];
+    try {
+      const parsed = JSON.parse(selected.checklist_status) as ChecklistStatusItem[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { return []; }
+  })();
+  const [checklistFilter, setChecklistFilter] = useState<string | null>(null);
   const structuredQuestions = selected ? replyQuestions(selected.elicitation) : [];
   const showReplyComposer = selected !== null
     && selected.kind !== "launch"
     && selected.kind !== "amendment"
     && selected.kind !== "wait"
-    && !(selected.kind === "plan" && linkedTask?.kind === "spec")
+    && selected.kind !== "agreement"
+    && !(selected.kind === "plan" && linkedTask)
     && grillRound.length === 0
     && structuredQuestions.length === 0;
   const prUrl = selected ? itemPrUrl(selected.body, linkedTask?.pr_url) : null;
@@ -774,7 +804,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
             )
           ) : (
             displayedItems.map((item) => {
-              const needsYou = item.status === "open" && (item.kind === "question" || item.kind === "plan" || item.kind === "launch" || item.kind === "amendment" || item.kind === "escalation");
+              const needsYou = item.status === "open" && (item.kind === "question" || item.kind === "plan" || item.kind === "agreement" || item.kind === "launch" || item.kind === "amendment" || item.kind === "escalation");
               const unread = isItemUnread(item, readMap);
               const snoozed = item.status === "open" && !isHandlingItem(item) && item.snooze_until_ms !== null && item.snooze_until_ms > Date.now();
               const rowTask = item.task_id ? tasksById[item.task_id] : undefined;
@@ -782,7 +812,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               const rowPr = itemPrUrl(item.body, rowTask?.pr_url);
               const itemRef: QuickJumpRef = { kind: "item", id: item.id };
               const titleText = inboxTitle(item, sessions);
-              const rowGrillCount = item.kind === "question" && rowTask && (rowTask.kind === "grill" || rowTask.kind === "grill-docs") && !item.elicitation
+              const rowGrillCount = item.kind === "question" && isInterviewTask(rowTask) && !item.elicitation
                 ? parseGrillRound(item.structured ? (item.summary || item.body) : item.body).length
                 : 0;
               const rowQuestionCount = item.kind === "question" ? replyQuestions(item.elicitation).length : 0;
@@ -1056,7 +1086,7 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                 {Boolean(
                   prUrl
                   || (selected.source_ref && selected.kind !== "escalation")
-                  || (selected.kind === "plan" && selected.status === "open" && linkedTask?.kind === "spec")
+                  || (selected.kind === "plan" && selected.status === "open" && linkedTask)
                   || (selected.kind === "launch" && selected.status === "open" && linkedTask)
                   || (selected.kind === "amendment" && selected.status === "open")
                 ) ? (
@@ -1073,55 +1103,89 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
                         {openBusy ? "Opening…" : "Open conversation"}
                       </button>
                     ) : null}
-                    {selected.kind === "plan" && selected.status === "open" && linkedTask?.kind === "spec" ? (
-                      <button
-                        className="btn btn-primary"
-                        onClick={() => void (async () => {
-                          if (actionsLocked) return;
-                          setActionBusy(true);
-                          setApprovePlanBusy(true);
-                          setActionError(null);
-                          setPlanConflict(null);
-                          setPlanNotice(null);
-                          try {
-                            const res = await api.approvePlan(linkedTask.id, planViewing.revisionId ?? undefined);
-                            if (planViewing.revisionId) clearPlanDraft(window.localStorage, linkedTask.id, planViewing.revisionId);
-                            const total = res.children.length;
-                            const errors = res.dispatch_errors ?? [];
-                            const dispatched = total - errors.length;
-                            const noun = total === 1 ? "task" : "tasks";
-                            if (errors.length === 0) {
-                              setPlanNotice({ kind: "ok", text: `Plan approved: ${total} ${noun} created and dispatched.` });
-                            } else {
-                              setPlanNotice({
-                                kind: "warn",
-                                text: `Plan approved: ${total} ${noun} created (${dispatched} dispatched). Dispatch failed for ${errors.map((e) => `${e.title}: ${e.error}`).join("; ")}`,
-                              });
+                    {selected.kind === "plan" && selected.status === "open" && linkedTask ? (
+                      <>
+                        <div className="plan-approve-overrides">
+                          <select
+                            aria-label="Override harness for Building"
+                            value={planOverrideTarget}
+                            onChange={(e) => setPlanOverrideTarget(e.target.value)}
+                            disabled={actionsLocked}
+                          >
+                            <option value="">Harness: {linkedTask.target || "default"}</option>
+                            {availableTargets.map((t) => <option key={t} value={t}>{t}</option>)}
+                          </select>
+                          <input
+                            aria-label="Override model for Building"
+                            value={planOverrideModel}
+                            onChange={(e) => setPlanOverrideModel(e.target.value)}
+                            placeholder={linkedTask.model ? `Model: ${linkedTask.model}` : "Model (optional)"}
+                            disabled={actionsLocked}
+                          />
+                        </div>
+                        <button
+                          className="btn btn-primary"
+                          onClick={() => void (async () => {
+                            if (actionsLocked) return;
+                            setActionBusy(true);
+                            setApprovePlanBusy(true);
+                            setActionError(null);
+                            setPlanConflict(null);
+                            setPlanNotice(null);
+                            try {
+                              const overrides = {
+                                ...(planOverrideTarget.trim() ? { target: planOverrideTarget.trim() } : {}),
+                                ...(planOverrideModel.trim() ? { model: planOverrideModel.trim() } : {}),
+                              };
+                              const res = await api.approvePlan(
+                                linkedTask.id,
+                                planViewing.revisionId ?? undefined,
+                                Object.keys(overrides).length ? overrides : undefined,
+                              );
+                              if (planViewing.revisionId) clearPlanDraft(window.localStorage, linkedTask.id, planViewing.revisionId);
+                              if (res.mode === "repo") {
+                                setPlanNotice({ kind: "ok", text: `Plan approved: Building session started${res.dispatch?.branch ? ` on ${res.dispatch.branch}` : ""}.` });
+                              } else {
+                                const total = res.children.length;
+                                const errors = res.dispatch_errors ?? [];
+                                const dispatched = total - errors.length;
+                                const noun = total === 1 ? "task" : "tasks";
+                                if (errors.length === 0) {
+                                  setPlanNotice({ kind: "ok", text: `Plan approved: ${total} ${noun} created and dispatched.` });
+                                } else {
+                                  setPlanNotice({
+                                    kind: "warn",
+                                    text: `Plan approved: ${total} ${noun} created (${dispatched} dispatched). Dispatch failed for ${errors.map((e) => `${e.title}: ${e.error}`).join("; ")}`,
+                                  });
+                                }
+                              }
+                              applyItem({ ...selected, status: "resolved", resolved_ms: Date.now() });
+                              lockActions();
+                            } catch (err: unknown) {
+                              if (err instanceof ApiError && err.status === 409 && err.data?.current_revision_id) {
+                                setPlanConflict({
+                                  fromRevisionId: planViewing.revisionId ?? "",
+                                  fromVersion: planViewing.version ?? 1,
+                                  toRevisionId: typeof err.data.current_revision_id === "string" ? err.data.current_revision_id : null,
+                                  toVersion: typeof err.data.current_version === "number" ? err.data.current_version : null,
+                                });
+                              } else {
+                                setActionError(errText(err));
+                              }
+                            } finally {
+                              setApprovePlanBusy(false);
+                              setActionBusy(false);
                             }
-                            applyItem({ ...selected, status: "resolved", resolved_ms: Date.now() });
-                            lockActions();
-                          } catch (err: unknown) {
-                            if (err instanceof ApiError && err.status === 409 && err.data?.current_revision_id) {
-                              setPlanConflict({
-                                fromRevisionId: planViewing.revisionId ?? "",
-                                fromVersion: planViewing.version ?? 1,
-                                toRevisionId: typeof err.data.current_revision_id === "string" ? err.data.current_revision_id : null,
-                                toVersion: typeof err.data.current_version === "number" ? err.data.current_version : null,
-                              });
-                            } else {
-                              setActionError(errText(err));
-                            }
-                          } finally {
-                            setApprovePlanBusy(false);
-                            setActionBusy(false);
-                          }
-                        })()}
-                        disabled={actionsLocked}
-                        title="Create and dispatch one task per sub-project, each carrying the contract"
-                      >
-                        {approvePlanBusy ? <Spinner /> : null}
-                        {approvePlanBusy ? "Approving…" : "Approve plan"}
-                      </button>
+                          })()}
+                          disabled={actionsLocked}
+                          title={linkedTask.workspace_mode === "repo" && linkedTask.kind !== "spec"
+                            ? "Create worktree on demand and start Building session"
+                            : "Create and dispatch one task per sub-project, each carrying the contract"}
+                        >
+                          {approvePlanBusy ? <Spinner /> : null}
+                          {approvePlanBusy ? "Approving…" : "Approve & build"}
+                        </button>
+                      </>
                     ) : null}
                     {selected.kind === "launch" && selected.status === "open" && linkedTask ? (
                       <button
@@ -1211,7 +1275,41 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
               {linkedTask?.session_todos?.length ? (
                 <SessionTodosPanel todos={linkedTask.session_todos} collapsible defaultOpen={selectedInProgress} />
               ) : null}
-              {selected.kind === "plan" && linkedTask?.kind === "spec" ? (
+              {checklistItems.length > 0 ? (
+                <div className="checklist-rail" role="group" aria-label="Decision checklist progress">
+                  {checklistItems.map((ci) => {
+                    const active = checklistFilter === ci.aspect;
+                    return (
+                      <button
+                        key={ci.aspect}
+                        type="button"
+                        className={`chip checklist-chip status-${ci.status}${active ? " chip-active" : ""}`}
+                        onClick={() => setChecklistFilter((prev) => (prev === ci.aspect ? null : ci.aspect))}
+                        title={`${ci.aspect}: ${ci.status}`}
+                      >
+                        <span>{ci.aspect}</span>
+                        <span className="checklist-status-tag">{ci.status === "na" ? "N/A" : ci.status}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+              {selected.kind === "agreement" && linkedTask ? (
+                <AgreementView
+                  item={selected}
+                  task={linkedTask}
+                  availableTargets={availableTargets}
+                  onConfirmed={() => {
+                    applyItem({ ...selected, status: "resolved", resolved_ms: Date.now() });
+                    lockActions();
+                    refresh();
+                  }}
+                  onChangesRequested={(updated) => {
+                    if (updated) applyItem(updated);
+                    else refresh();
+                  }}
+                />
+              ) : selected.kind === "plan" && linkedTask ? (
                 <PlanView
                   item={selected}
                   task={linkedTask}

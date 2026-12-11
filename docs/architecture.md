@@ -75,12 +75,9 @@ when a concrete change needs a narrower responsibility.
    both carry the new prompt in their description from creation.
    Dispatch assembles its prompt, convention files, optional reviewer command,
    settings, and attachments.
-2. `dispatchTask` asks `WorkerBackend.start` for a session. For a code task,
-   omnigent prepares the requested worktree and runs the harness. Review, spec,
-   ops, and interview tasks have different completion contracts; they do not all open PRs. Interview rounds are reported as questions and answered together; documentation interviews use a worktree and may produce a PR.
+2. `dispatchTask` asks `WorkerBackend.start` for a session. Unified tasks ([ADR 0042](adr/0042-unified-task-workflow.md)) run `Interview` and `Planning` read-only in place (`git: null`) and create their worktree on demand at `startBuildingSession` when transitioning to `Building` (or `Docs` in a `repo`). `Direct` tasks create their worktree at initial dispatch. Review and ops tasks have their own completion contracts without PRs.
 3. Backend events enter `CaptureEngine`. Agents can also submit structured
-   reports to `/api/reports`. Questions and permission requests become inbox
-   items; a run ending without a report produces a fallback item.
+   reports to `/api/reports` (`question` with optional `checklist_status`, `agreement`, `plan`, non-blocking `progress`, `wait`, `done`). Questions, agreements, and plans become inbox items; `progress` updates `tasks.progress_json` passively.
 4. A human answer travels through the backend to the agent. State changes are
    persisted and broadcast through the SSE hub. The inbox can show one item at
    a time (focus mode, [ADR 0029](adr/0029-inbox-focus-view.md)), resuming the

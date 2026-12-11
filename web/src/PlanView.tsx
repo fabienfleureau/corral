@@ -516,28 +516,53 @@ export function PlanView({
             </p>
           ) : null}
 
-          <section className="plan-section" data-plan-section="Contract">
-            <h3 className="plan-section-heading">Contract</h3>
-            <Markdown text={viewingRevision.contract} className="body-text" />
-          </section>
+          {viewingRevision.human_plan?.trim() ? (
+            <section className="plan-section" data-plan-section="Human plan">
+              <h3 className="plan-section-heading">Human plan</h3>
+              <Markdown text={viewingRevision.human_plan} className="body-text" />
+            </section>
+          ) : null}
 
-          <div className="plan-subtasks">
-            <h3 className="plan-section-heading">Sub-tasks ({viewingRevision.subtasks.length})</h3>
-            {viewingRevision.subtasks.map((sub, i) => (
-              <section
-                key={`${sub.repo}-${i}`}
-                className="plan-section plan-subtask-card"
-                data-plan-section={`Sub-task: ${sub.repo} — ${sub.title}`}
-                data-plan-repo={sub.repo}
-              >
-                <h4 className="plan-subtask-heading">
-                  <span>{i + 1}. {sub.title}</span>
-                  <code className="plan-repo-pill">{sub.repo}</code>
-                </h4>
-                <Markdown text={sub.prompt} className="body-text" />
-              </section>
-            ))}
-          </div>
+          {viewingRevision.agent_plan && viewingRevision.agent_plan.length > 0 ? (
+            <details className="context-drawer plan-agent-steps" data-plan-section="Agent plan">
+              <summary>Agent plan ({viewingRevision.agent_plan.length} {viewingRevision.agent_plan.length === 1 ? "step" : "steps"})</summary>
+              <ol className="plan-agent-list">
+                {viewingRevision.agent_plan.map((s, idx) => (
+                  <li key={idx} className="plan-agent-step">
+                    <div>{s.step}</div>
+                    {s.verify ? <div className="muted plan-agent-verify">Verify: {s.verify}</div> : null}
+                  </li>
+                ))}
+              </ol>
+            </details>
+          ) : null}
+
+          {viewingRevision.contract.trim() ? (
+            <section className="plan-section" data-plan-section="Contract">
+              <h3 className="plan-section-heading">Contract</h3>
+              <Markdown text={viewingRevision.contract} className="body-text" />
+            </section>
+          ) : null}
+
+          {viewingRevision.subtasks.length > 0 ? (
+            <div className="plan-subtasks">
+              <h3 className="plan-section-heading">Sub-tasks ({viewingRevision.subtasks.length})</h3>
+              {viewingRevision.subtasks.map((sub, i) => (
+                <section
+                  key={`${sub.repo}-${i}`}
+                  className="plan-section plan-subtask-card"
+                  data-plan-section={`Sub-task: ${sub.repo} — ${sub.title}`}
+                  data-plan-repo={sub.repo}
+                >
+                  <h4 className="plan-subtask-heading">
+                    <span>{i + 1}. {sub.title}</span>
+                    <code className="plan-repo-pill">{sub.repo}</code>
+                  </h4>
+                  <Markdown text={sub.prompt} className="body-text" />
+                </section>
+              ))}
+            </div>
+          ) : null}
         </div>
       )}
 

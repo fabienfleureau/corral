@@ -39,10 +39,11 @@ import {
   type StoppedRetryConfig,
 } from "./stopped-retry.ts";
 import { quotaAgentForHarness, quotaExhaustion, type AgentQuota, type QuotaExhaustion } from "./usage.ts";
-import type { Item, Task, TaskSpec } from "./types.ts";
+import type { AgreementDecision, AgreementExit, ChecklistStatusItem, Item, Task, TaskAgreement, TaskSpec } from "./types.ts";
 import { reviewReportedDone } from "./review-outcome.ts";
 import { pullUrlForRemotes } from "./repo-match.ts";
 import { gitRemoteUrls } from "./repos.ts";
+import { syncMultiRepoParent } from "./workflow.ts";
 
 /** Task kinds a reported PR link may attach to (see linkReportedPr). */
 const LINKABLE_KINDS = new Set(["grill", "ops", "analysis", "spec"]);
@@ -796,6 +797,7 @@ export class CaptureEngine {
         if (current && (current.status === "dispatched" || current.status === "open") && !held) {
           this.db.updateTask(task.id, {
             status: "done",
+            ...(current.stage ? { stage: "done" as const } : {}),
             exit_code: e.exit_code ?? null,
             ...(pr?.state === "CLOSED" ? { outcome: "closed" as const } : doneReported(current) && !pr ? { outcome: "reported" as const } : {}),
           });
@@ -807,7 +809,9 @@ export class CaptureEngine {
           session: e.address,
           ...(held ? { pr: pr?.url } : {}),
         });
-        this.hub.broadcast("task.updated", this.db.getTask(task.id));
+        const updatedTask = this.db.getTask(task.id);
+        this.hub.broadcast("task.updated", updatedTask);
+        if (!held) syncMultiRepoParent(this.db, this.hub, updatedTask);
         // Release the worktree only after the PR lookup had a chance to
         // attach an open PR item to the task.
         void cleanupFinishedTask(this.db, this.backend, task.id, { hub: this.hub, reason: "session-finished" });
@@ -825,6 +829,7 @@ export class CaptureEngine {
     title: string;
     body: string;
     options?: string[];
+    checklistStatus?: ChecklistStatusItem[] | null;
   }): Promise<Item> {
     const isDone = opts.kind === "done" || opts.kind === "pr";
     const taskId = opts.taskId ?? null;
@@ -854,6 +859,7 @@ export class CaptureEngine {
       }
     }
     const optionsJson = opts.options?.length ? JSON.stringify(opts.options) : null;
+    const checklistJson = opts.checklistStatus?.length ? JSON.stringify(opts.checklistStatus) : null;
 
     // Completion: the task is done, and its handoff document lives on for any
     // fresh session that continues the work (PR loop).
@@ -869,7 +875,7 @@ export class CaptureEngine {
         const hold = itemKind === "pr" && task.status !== "done" && task.status !== "archived";
         this.db.updateTask(task.id, task.status === "archived" || hold
           ? { handoff }
-          : { status: "done", handoff, ...(task.status === "done" ? {} : { outcome: "reported" as const }) });
+          : { status: "done", handoff, ...(task.stage ? { stage: "done" as const } : {}), ...(task.status === "done" ? {} : { outcome: "reported" as const }) });
         if (hold) noteDoneReport(this.db, task.id);
         // What the report claims stays on record so the PR sync can test it
         // against the checks and changed paths (claim-check.ts).
@@ -884,7 +890,9 @@ export class CaptureEngine {
           item_kind: itemKind,
           ...(hold ? { held: "until the PR merges or closes" } : {}),
         });
-        this.hub.broadcast("task.updated", this.db.getTask(task.id));
+        const updatedTask = this.db.getTask(task.id);
+        this.hub.broadcast("task.updated", updatedTask);
+        if (!hold) syncMultiRepoParent(this.db, this.hub, updatedTask);
       }
     }
 
@@ -905,6 +913,7 @@ export class CaptureEngine {
           elicitation: null,
           context: context || existing.body,
           options: optionsJson,
+          ...(checklistJson !== null ? { checklist_status: checklistJson } : {}),
           source_ref: address ?? existing.source_ref,
           task_id: taskId ?? existing.task_id,
           structured: 1,
@@ -926,6 +935,7 @@ export class CaptureEngine {
           body: opts.body,
           context: context || existing.context,
           options: optionsJson,
+          ...(checklistJson !== null ? { checklist_status: checklistJson } : {}),
           source_ref: address ?? existing.source_ref,
           structured: 1,
         });
@@ -977,6 +987,7 @@ export class CaptureEngine {
       updated_ms: Date.now(),
       resolved_ms: null,
       snooze_until_ms: null,
+      ...(checklistJson !== null ? { checklist_status: checklistJson } : {}),
     };
     this.db.insertItem(item);
     this.db.recordMetric("item.created", item.id, { kind: itemKind, capture: "structured", task_id: taskId });
@@ -1094,7 +1105,7 @@ export class CaptureEngine {
       this.retrySentAt.delete(task.terminal_address);
     }
     const prevSpec = readSpec(task);
-    if (prevSpec?.children?.length) {
+    if (prevSpec?.children?.length || prevSpec?.approved_at_ms) {
       throw new PlanConflictError("this plan was already approved", {
         currentRevisionId: prevSpec.revision_id ?? null,
         currentVersion: prevSpec.version ?? null,
@@ -1110,19 +1121,26 @@ export class CaptureEngine {
       task_id: taskId,
       version,
       title,
+      human_plan: spec.human_plan ?? "",
+      agent_plan: spec.agent_plan ?? [],
       contract: spec.contract,
       subtasks: spec.subtasks,
       markdown: body,
       created_ms: now,
     });
     const storedSpec: TaskSpec = {
+      ...(spec.human_plan ? { human_plan: spec.human_plan } : {}),
+      ...(spec.agent_plan?.length ? { agent_plan: spec.agent_plan } : {}),
       contract: spec.contract,
       subtasks: spec.subtasks,
       revision_id: revisionId,
       version,
     };
-    this.db.updateTask(taskId, { spec: JSON.stringify(storedSpec) });
-    logTaskEvent(this.db, taskId, "session", `Agent proposed plan v${version}: ${spec.subtasks.length} sub-tasks`, {
+    this.db.updateTask(taskId, { spec: JSON.stringify(storedSpec), stage: "awaiting_approval" });
+    const detail = spec.subtasks.length > 0
+      ? `Agent proposed plan v${version}: ${spec.subtasks.length} sub-tasks`
+      : `Agent proposed plan v${version}${spec.agent_plan?.length ? `: ${spec.agent_plan.length} steps` : ""}`;
+    logTaskEvent(this.db, taskId, "session", detail, {
       revision_id: revisionId,
       version,
       repos: spec.subtasks.map((s) => s.repo),
@@ -1167,6 +1185,98 @@ export class CaptureEngine {
     this.db.recordMetric("item.created", item.id, { kind: "plan", capture: "structured", task_id: taskId });
     this.hub.broadcast("item.created", item);
     return item;
+  }
+
+  /** Called from POST /api/reports with kind "agreement": stores an immutable
+   *  TaskAgreement snapshot, sets task.stage = "agreement", and opens/refreshes
+   *  the single open agreement inbox item. */
+  async createAgreement(
+    taskId: string,
+    opts: {
+      headline: string;
+      decisions: AgreementDecision[];
+      out_of_scope: string;
+      risks: string;
+      recommended_next?: AgreementExit | null;
+    },
+  ): Promise<{ agreement: TaskAgreement; item: Item }> {
+    const task = this.db.getTask(taskId);
+    if (!task) throw new Error("task not found");
+    if (task.terminal_address) {
+      this.cancelPendingRetry(task.terminal_address);
+      this.retrySentAt.delete(task.terminal_address);
+    }
+    this.resolveWaitItems({ address: task.terminal_address, taskId });
+    const latest = this.db.getLatestTaskAgreement(taskId);
+    const version = (latest?.version ?? 0) + 1;
+    const now = Date.now();
+    const agreement: TaskAgreement = {
+      id: randomUUID(),
+      task_id: taskId,
+      version,
+      headline: opts.headline,
+      decisions: opts.decisions,
+      out_of_scope: opts.out_of_scope,
+      risks: opts.risks,
+      recommended_next: opts.recommended_next ?? null,
+      chosen_next: null,
+      created_ms: now,
+    };
+    this.db.insertTaskAgreement(agreement);
+    this.db.updateTask(taskId, { stage: "agreement" });
+    logTaskEvent(this.db, taskId, "session", `Agent proposed Agreement v${version}: ${oneLine(opts.headline, 100)}`, {
+      agreement_id: agreement.id,
+      version,
+      recommended_next: opts.recommended_next ?? null,
+    });
+    const updatedTask = this.db.getTask(taskId);
+    if (updatedTask) this.hub.broadcast("task.updated", updatedTask);
+
+    const decLines = opts.decisions.map((d) => `- **${d.domain}:** ${d.summary} (${d.decided_by})`);
+    const body = [
+      opts.headline,
+      ...(decLines.length ? ["", "### Decisions", ...decLines] : []),
+      ...(opts.out_of_scope.trim() ? ["", "### Out of scope", opts.out_of_scope.trim()] : []),
+      ...(opts.risks.trim() ? ["", "### Risks", opts.risks.trim()] : []),
+    ].join("\n");
+
+    const existing = this.db.findOpenItemForTask(taskId, "agreement");
+    if (existing) {
+      this.db.updateItem(existing.id, {
+        title: `Agreement: ${opts.headline}`,
+        summary: opts.headline,
+        body,
+        handling: 0,
+        snooze_until_ms: null,
+        source_ref: existing.source_ref ?? task.terminal_address,
+      });
+      const updated = this.db.getItem(existing.id)!;
+      this.hub.broadcast("item.updated", updated);
+      return { agreement, item: updated };
+    }
+    const item: Item = {
+      id: randomUUID(),
+      kind: "agreement",
+      status: "open",
+      title: `Agreement: ${opts.headline}`,
+      summary: opts.headline,
+      body,
+      context: "",
+      options: null,
+      ready: 1,
+      handling: 0,
+      source_ref: task.terminal_address,
+      task_id: taskId,
+      structured: 1,
+      created_ms: now,
+      updated_ms: now,
+      resolved_ms: null,
+      snooze_until_ms: null,
+    };
+    this.db.insertItem(item);
+    this.db.recordMetric("item.created", item.id, { kind: "agreement", task_id: taskId });
+    this.hub.broadcast("item.created", item);
+    return { agreement, item };
   }
 
   /** A digest or question that mentions a PR/MR of the task's own repo links

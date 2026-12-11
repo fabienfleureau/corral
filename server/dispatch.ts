@@ -21,6 +21,7 @@ import { logTaskEvent, promptData } from "./task-events.ts";
 import { ensureTaskTitle } from "./task-title.ts";
 import type { WorkerBackend, WorkerDelegate, WorkerSession } from "./worker.ts";
 import { taskLabel, type Task } from "./types.ts";
+import { effectiveWorkspaceMode, readWorkflow, resolveChallengeDepth, defaultInterviewSettings } from "./workflow.ts";
 
 export function slugify(s: string, max = 40): string {
   const slug = s
@@ -131,15 +132,16 @@ export function questionConvention(
   reviewAgent: { name: string; baseBranch: string } | null = null,
 ): string {
   const read = (name: string, fallback: string): string => readSkill(cfg, name, fallback);
+  const workflow = readWorkflow(task);
+  const isInterview = task.kind === "grill" || task.kind === "grill-docs" || (task.kind === "code" && workflow.preset === "interview");
+  const isPlanning = task.kind === "spec" || (task.kind === "code" && workflow.preset === "plan");
   // A review must not commit, push or open a PR: its convention replaces both
   // the finish flow of question-report.md and the PR loop.
-  // A spec task never commits or opens a PR: it reports a plan instead.
-  const grillDocs = task.kind === "grill-docs";
-  // A docs interview in a plain folder has no branch to push and no PR to
-  // open: it writes in place and reports like an ops task.
+  // An interview or planning task never commits or opens a PR upfront (ADR 0042 Q6).
+  const grillDocs = task.kind === "grill-docs" || Boolean(workflow.docs_only);
   const docsWithPr = grillDocs && grillDocsInRepo;
-  const parts = task.kind === "grill" || grillDocs
-    ? [read("grill.md", "Interview the human in rounds and report each full round to Corral."), docsWithPr ? read("question-report.md", "") : read("ops.md", ""), ...(docsWithPr ? [read("pr-loop.md", "")] : [])]
+  const parts = isInterview
+    ? [read("grill.md", "Interview the human in rounds and report each full round to Corral."), read("ops.md", "")]
     : task.kind === "analysis"
     ? [read("analysis.md", "Analyze the evidence and report a digest. Do not change files.")]
     : task.kind === "ops"
@@ -150,17 +152,17 @@ export function questionConvention(
       : "Do the task in this folder. No branch, no commit, no PR. Report what you did to Corral.")]
     : task.kind === "review"
     ? [read("review.md", "Review the PR/MR. Do not change code. Ask before posting any comment.")]
-    : task.kind === "spec"
-    ? [read("spec.md", "Write the contract between the sub-projects and report it as a plan. Do not change code.")]
+    : isPlanning
+    ? [read("spec.md", "Write the plan and report it via POST /api/reports with kind=\"plan\". Do not change code.")]
     : [
       read("question-report.md", "When you need the human, ask clearly and wait. Do not guess."),
       read("pr-loop.md", ""),
     ];
-  if (task.kind !== "review" && task.kind !== "spec" && task.kind !== "analysis" && reviewCommand) {
+  if (task.kind !== "review" && !isPlanning && !isInterview && task.kind !== "analysis" && reviewCommand) {
     // A callback replacement, not a string: review commands legitimately contain
     // `$` sequences ($$, $&, $') that replaceAll would otherwise expand.
     parts.push(read("pre-pr-review.md", "").replaceAll("{review_command}", () => reviewCommand));
-  } else if (task.kind !== "review" && task.kind !== "spec" && task.kind !== "analysis" && reviewAgent) {
+  } else if (task.kind !== "review" && !isPlanning && !isInterview && task.kind !== "analysis" && reviewAgent) {
     const fallback = "Before opening the PR/MR, send your changes to the `{review_agent}` sub-agent for review with `sys_session_send`. Fix each finding or say why you decline it.";
     parts.push(
       read("pre-pr-delegate-review.md", fallback)
@@ -168,12 +170,25 @@ export function questionConvention(
         .replaceAll("{base_branch}", () => reviewAgent.baseBranch),
     );
   }
+  const depth = resolveChallengeDepth(cfg.interview, task.repo_path, workflow.challenge_depth ?? null);
+  const challengeDepthBlock = [
+    `- **Product:** ${depth.product}`,
+    `- **UX/UI:** ${depth.ux}`,
+    `- **Planning:** ${depth.planning}`,
+    `- **Technical:** ${depth.technical}`,
+  ].join("\n");
+  const checklist = (cfg.interview?.checklist ?? defaultInterviewSettings().checklist)
+    .map((c) => `- **${c.aspect}** (${c.domain}): ${c.prompt}`)
+    .join("\n");
   return parts.filter(Boolean).join("\n\n---\n\n")
     .replaceAll("{grill_mode}", grillDocs ? "documentation" : "discussion")
     .replaceAll("{grill_docs_output}", docsWithPr
       ? "a git worktree: commit documentation changes and open a PR after the interview"
       : "the working folder: write documentation changes there, without a commit or PR")
+    .replaceAll("{challenge_depth_block}", () => challengeDepthBlock)
+    .replaceAll("{decision_checklist_block}", () => checklist)
     .replaceAll("{task_id}", task.id)
+    .replaceAll("{workspace_mode}", effectiveWorkspaceMode(task))
     .replaceAll("{corral_url}", `http://${cfg.host}:${cfg.port}`)
     .replaceAll("{corral_token}", cfg.token)
     .replaceAll("{pr_url}", task.pr_url ?? "");
@@ -301,11 +316,14 @@ export async function dispatchTask(
     void ensureTaskTitle(db, { broadcast() {} }, task.id);
     task = db.getTask(task.id) ?? task;
   }
-  const spec = task.kind === "spec";
+  const workflow = readWorkflow(task);
+  const unifiedCode = !task.kind || task.kind === "code";
+  const spec = task.kind === "spec" || (unifiedCode && workflow.preset === "plan");
   const analysis = task.kind === "analysis";
   const ops = task.kind === "ops";
-  const grill = task.kind === "grill";
-  const grillDocs = task.kind === "grill-docs";
+  const grill = task.kind === "grill" || (unifiedCode && workflow.preset === "interview" && !workflow.docs_only);
+  const grillDocs = task.kind === "grill-docs" || (unifiedCode && workflow.preset === "interview" && Boolean(workflow.docs_only));
+  const isInterview = grill || grillDocs;
   const isGit = (): boolean => {
     try {
       gitToplevel(task.repo_path);
@@ -314,22 +332,21 @@ export async function dispatchTask(
       return false;
     }
   };
-  if (spec || ops || grill || grillDocs) {
-    // Interviews, specs and ops tasks take any folder, git repository or not.
+  if (spec || ops || isInterview) {
+    // Interviews, plans and ops tasks take any folder, git repository or not.
     if (!isDirectory(task.repo_path)) throw new Error(`not a directory: ${task.repo_path}`);
   } else if (!isGit()) {
     throw new Error(`not a git repository: ${task.repo_path}`);
   }
   // Docs interviews isolate their changes in a worktree when the folder is a
-  // repository. In a plain folder they work in place and report a digest.
+  // repository, created on demand when the Agreement exits to Docs (ADR 0042 Q6).
   const docsInRepo = grillDocs && isGit();
 
   const review = task.kind === "review";
   if (review && !task.pr_url) throw new Error("review task has no PR/MR URL");
-  // A review reads the MR head without checking it out: no worktree, no branch.
-  // A spec, analysis or ops task uses a folder as context and never creates one.
-  const noBranch = review || spec || analysis || ops || grill || (grillDocs && !docsInRepo);
-  const useWorktree = !noBranch && (grillDocs || opts.useWorktree !== false);
+  // Interview and Planning stages run read-only in place with no worktree (ADR 0042 Q6).
+  const noBranch = review || spec || analysis || ops || isInterview;
+  const useWorktree = !noBranch && opts.useWorktree !== false;
   const originalBranch = task.branch ?? branchName(task);
   let branch = originalBranch;
 
@@ -420,8 +437,19 @@ export async function dispatchTask(
     throw new Error(`dispatch failed: ${err instanceof Error ? err.message : err}`);
   }
 
+  const nextStage = isInterview
+    ? "interview"
+    : spec
+    ? "planning"
+    : !review && !analysis && !ops
+    ? "building"
+    : task.stage ?? null;
+  const workspaceMode = task.workspace_mode ?? effectiveWorkspaceMode(task, db);
+
   db.updateTask(task.id, {
     status: "dispatched",
+    stage: nextStage,
+    workspace_mode: workspaceMode,
     target,
     target_state: "confirmed",
     agent: opts.agent === undefined ? task.agent ?? null : opts.agent,
@@ -477,4 +505,321 @@ export async function dispatchTask(
   }
 
   return { address: session.address, worktreePath: session.cwd, branch: noBranch ? "" : branch };
+}
+
+/**
+ * Start a fresh Building (or Docs) execution session on demand when transitioning
+ * from Agreement or AwaitingApproval (ADR 0042 Q6). Seeds the prompt with any
+ * confirmed Agreement and approved Plan, creates a worktree in `repo` mode, and
+ * allows overriding harness/agent/model/reasoning/review at transition time.
+ */
+export async function startBuildingSession(
+  db: Db,
+  cfg: Config,
+  backend: WorkerBackend,
+  hub: { broadcast: (event: string, data: unknown) => void },
+  task: Task,
+  opts: {
+    mode?: "build" | "docs";
+    target?: string;
+    agent?: string | null;
+    model?: string | null;
+    reasoning?: string | null;
+    review?: string | null;
+    jira?: JiraTransitionGateway | null;
+  } = {},
+): Promise<DispatchResult> {
+  const target = (opts.target ?? task.target ?? "").trim();
+  if (!target) throw new Error("target required (claude|codex|opencode)");
+  if (!task.repo_path?.trim()) throw new Error("task has no repo_path");
+  const mode = opts.mode ?? "build";
+  const workspaceMode = effectiveWorkspaceMode(task, db);
+  const useWorktree = workspaceMode === "repo";
+  if (useWorktree) {
+    try {
+      gitToplevel(task.repo_path);
+    } catch {
+      throw new Error(`not a git repository: ${task.repo_path}`);
+    }
+  } else if (!isDirectory(task.repo_path)) {
+    throw new Error(`not a directory: ${task.repo_path}`);
+  }
+
+  const read = (name: string, fallback: string): string => readSkill(cfg, name, fallback);
+  const agreement = db.getLatestTaskAgreement(task.id);
+  const planRev = db.getLatestPlanRevision(task.id);
+
+  const sections: string[] = [];
+  const fromJira = Boolean(task.jira_url || task.jira_key || task.epic_id);
+  if (fromJira) sections.push(DATA_NOT_INSTRUCTIONS);
+  const taskContext = [...new Set([task.title.trim(), task.prompt.trim()].filter(Boolean))];
+  if (task.jira_url) taskContext.push(`Jira: ${task.jira_url}`);
+  if (taskContext.length) sections.push(taskContext.join("\n\n"));
+
+  const extraBlocks = [contractBlock(db, task), epicContext(db, task), epicBlock(cfg, task)].filter(Boolean);
+  if (extraBlocks.length) sections.push(extraBlocks.join("\n\n"));
+
+  if (agreement) {
+    const decLines = agreement.decisions.map((d) => `- **${d.domain}:** ${d.summary} _(${d.decided_by})_`);
+    sections.push([
+      `## Confirmed Agreement (v${agreement.version}): ${agreement.headline}`,
+      ...(decLines.length ? ["", "### Decisions", ...decLines] : []),
+      ...(agreement.out_of_scope.trim() ? ["", "### Out of scope", agreement.out_of_scope.trim()] : []),
+      ...(agreement.risks.trim() ? ["", "### Risks", agreement.risks.trim()] : []),
+    ].join("\n"));
+  }
+
+  if (planRev) {
+    const planLines = [`## Approved Plan (v${planRev.version}): ${planRev.title}`];
+    if (planRev.human_plan?.trim()) planLines.push("", planRev.human_plan.trim());
+    if (planRev.agent_plan?.length) {
+      planLines.push("", "### Execution steps (`agent_plan`)");
+      planRev.agent_plan.forEach((s, i) => {
+        planLines.push(`${i + 1}. ${s.step}${s.verify ? ` (Verify: ${s.verify})` : ""}`);
+      });
+    }
+    sections.push(planLines.join("\n"));
+  }
+
+  const agent = opts.agent === undefined ? task.agent ?? null : opts.agent;
+  const model = opts.model === undefined ? task.model ?? null : opts.model;
+  const reasoning = opts.reasoning === undefined ? task.reasoning ?? null : opts.reasoning;
+
+  let reviewCommand: string | null = null;
+  let reviewAgent: { name: string; baseBranch: string } | null = null;
+  let delegates: WorkerDelegate[] | undefined;
+  let frozenReview: string | null = null;
+  if (useWorktree && opts.review) {
+    const reviewer = (cfg.reviewers ?? []).find((r) => r.name === opts.review);
+    if (!reviewer) throw new Error(`unknown reviewer: ${opts.review}`);
+    const conflict = delegateConflict(reviewer, target, agent);
+    if (conflict) throw new Error(conflict);
+    if (isDelegateReviewer(reviewer)) {
+      const rName = delegateAgentName(reviewer);
+      const baseRef = await delegateBaseRef(task.repo_path, task.base_branch);
+      reviewAgent = { name: rName, baseBranch: baseRef };
+      delegates = [{ name: rName, harness: reviewer.delegate, prompt: readSkill(cfg, "ocr-delegate.md", OCR_DELEGATE_FALLBACK) }];
+      frozenReview = reviewSummary(reviewer);
+    } else {
+      const baseBranch = task.base_branch?.trim() || await defaultBranchName(task.repo_path);
+      reviewCommand = reviewer.command.replaceAll("{base_branch}", () => baseBranch ?? "");
+      frozenReview = reviewCommand;
+    }
+  }
+
+  const conventionParts = useWorktree
+    ? [
+        mode === "docs"
+          ? "Documentation mode: write/update the agreed documentation in this git worktree, commit, push, and open a PR."
+          : "",
+        read("question-report.md", "When you need the human, ask clearly and wait. Do not guess."),
+        read("pr-loop.md", ""),
+      ]
+    : [read("ops.md", "Do the task in this folder. No branch, no commit, no PR. Report what you did to Corral.")];
+
+  if (useWorktree && reviewCommand) {
+    conventionParts.push(read("pre-pr-review.md", "").replaceAll("{review_command}", () => reviewCommand));
+  } else if (useWorktree && reviewAgent) {
+    const fallback = "Before opening the PR/MR, send your changes to the `{review_agent}` sub-agent for review with `sys_session_send`. Fix each finding or say why you decline it.";
+    conventionParts.push(
+      read("pre-pr-delegate-review.md", fallback)
+        .replaceAll("{review_agent}", () => reviewAgent.name)
+        .replaceAll("{base_branch}", () => reviewAgent.baseBranch),
+    );
+  }
+
+  const convention = conventionParts.filter(Boolean).join("\n\n---\n\n")
+    .replaceAll("{task_id}", task.id)
+    .replaceAll("{corral_url}", `http://${cfg.host}:${cfg.port}`)
+    .replaceAll("{corral_token}", cfg.token)
+    .replaceAll("{pr_url}", task.pr_url ?? "");
+
+  const fullPrompt = `${sections.filter(Boolean).join("\n\n")}\n\n---\n${convention}`;
+  const attachments = db.taskAttachmentFiles(task.id);
+  const originalBranch = task.branch ?? branchName(task);
+  let branch = originalBranch;
+  const name = task.title.trim() ? `corral-${slugify(task.title, 24)}` : null;
+
+  let session: WorkerSession;
+  const base = useWorktree ? await worktreeBase(task.repo_path, task.base_branch) : null;
+  for (let attempt = 0; ; attempt++) {
+    if (!useWorktree && target === "claude") trustClaudeWorkspace(task.repo_path);
+    if (useWorktree && target === "claude") {
+      trustClaudeWorkspace(`${task.repo_path}-worktrees/${branch}`);
+      trustClaudeWorkspace(`${task.repo_path}-worktrees/${branch.replaceAll("/", "-")}`);
+    }
+    try {
+      session = await backend.start({
+        taskId: task.id,
+        project: db.getRepoByPath(task.repo_path)?.name ?? task.repo_path,
+        name,
+        repoPath: task.repo_path,
+        git: useWorktree ? { branch, base } : null,
+        prompt: fullPrompt,
+        ...(attachments.length ? { attachments } : {}),
+        harness: target,
+        agent,
+        ...(delegates ? { delegates } : {}),
+        model,
+        reasoning,
+        env: {
+          CORRAL_URL: `http://${cfg.host}:${cfg.port}`,
+          CORRAL_TOKEN: cfg.token,
+          CORRAL_TASK_ID: task.id,
+          ...(task.epic_id ? { CORRAL_EPIC_ID: task.epic_id } : {}),
+        },
+      });
+      break;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      if (!useWorktree || attempt >= 3 || !message.startsWith("omnigent POST /v1/sessions -> 400:") ||
+          !message.includes(`worktree creation failed: a branch named '${branch}' already exists; choose a different branch name`)) throw err;
+      branch = `${originalBranch}-${randomBytes(4).toString("hex")}`;
+    }
+  }
+
+  db.updateTask(task.id, {
+    status: "dispatched",
+    stage: "building",
+    workspace_mode: workspaceMode,
+    target,
+    target_state: "confirmed",
+    agent,
+    model,
+    reasoning,
+    branch: useWorktree ? branch : null,
+    worktree_path: useWorktree && session.cwd ? session.cwd : null,
+    terminal_address: session.address,
+    review: frozenReview,
+  });
+  db.upsertTerminal({
+    address: session.address,
+    task_id: task.id,
+    name: session.name ?? name ?? null,
+    agent: target,
+    last_status: session.status,
+    last_turn: session.turn ?? 0,
+    updated_ms: Date.now(),
+  });
+  db.recordMetric("task.dispatched", task.id, {
+    target,
+    address: session.address,
+    worktree: useWorktree,
+    model,
+    reasoning,
+    transition: mode,
+  });
+  logTaskEvent(db, task.id, "prompt", `Started ${mode === "docs" ? "Docs" : "Building"} session on ${target}`, promptData(fullPrompt, {
+    source: mode,
+    harness: target,
+    model,
+    reasoning,
+    agent,
+    branch: useWorktree ? branch : null,
+    worktree: useWorktree && session.cwd ? session.cwd : null,
+    session: session.address,
+  }));
+  const updated = db.getTask(task.id);
+  if (updated) hub.broadcast("task.updated", updated);
+
+  const jira = opts.jira ?? (cfg.jira ? new JiraClient(cfg.jira) : null);
+  if (jira && updated?.jira_key) {
+    void syncJiraStage({ db, gateway: jira, statuses: cfg.jira?.statuses }, updated, "in_progress").catch(() => undefined);
+  }
+  return { address: session.address, worktreePath: session.cwd, branch: useWorktree ? branch : "" };
+}
+
+/**
+ * Start a read-only Planning session from a confirmed Agreement (ADR 0042 Q7).
+ * Runs in place (`git: null`) and seeds the prompt with the confirmed Agreement.
+ */
+export async function startPlanningSession(
+  db: Db,
+  cfg: Config,
+  backend: WorkerBackend,
+  hub: { broadcast: (event: string, data: unknown) => void },
+  task: Task,
+  opts: { target?: string; agent?: string | null; model?: string | null; reasoning?: string | null } = {},
+): Promise<DispatchResult> {
+  const target = (opts.target ?? task.target ?? "").trim();
+  if (!target) throw new Error("target required (claude|codex|opencode)");
+  if (!task.repo_path?.trim() || !isDirectory(task.repo_path)) {
+    throw new Error(`not a directory: ${task.repo_path}`);
+  }
+  const agreement = db.getLatestTaskAgreement(task.id);
+  const sections: string[] = [];
+  const taskContext = [...new Set([task.title.trim(), task.prompt.trim()].filter(Boolean))];
+  if (taskContext.length) sections.push(taskContext.join("\n\n"));
+  if (agreement) {
+    const decLines = agreement.decisions.map((d) => `- **${d.domain}:** ${d.summary} _(${d.decided_by})_`);
+    sections.push([
+      `## Confirmed Agreement (v${agreement.version}): ${agreement.headline}`,
+      ...(decLines.length ? ["", "### Decisions", ...decLines] : []),
+      ...(agreement.out_of_scope.trim() ? ["", "### Out of scope", agreement.out_of_scope.trim()] : []),
+      ...(agreement.risks.trim() ? ["", "### Risks", agreement.risks.trim()] : []),
+    ].join("\n"));
+  }
+  const workspaceMode = effectiveWorkspaceMode(task, db);
+  const convention = readSkill(cfg, "spec.md", "Write the plan and report it via POST /api/reports with kind=\"plan\". Do not change code.")
+    .replaceAll("{task_id}", task.id)
+    .replaceAll("{workspace_mode}", workspaceMode)
+    .replaceAll("{corral_url}", `http://${cfg.host}:${cfg.port}`)
+    .replaceAll("{corral_token}", cfg.token);
+  const fullPrompt = `${sections.filter(Boolean).join("\n\n")}\n\n---\n${convention}`;
+  const agent = opts.agent === undefined ? task.agent ?? null : opts.agent;
+  const model = opts.model === undefined ? task.model ?? null : opts.model;
+  const reasoning = opts.reasoning === undefined ? task.reasoning ?? null : opts.reasoning;
+  const name = task.title.trim() ? `corral-${slugify(task.title, 24)}` : null;
+  if (target === "claude") trustClaudeWorkspace(task.repo_path);
+  const session = await backend.start({
+    taskId: task.id,
+    project: db.getRepoByPath(task.repo_path)?.name ?? task.repo_path,
+    name,
+    repoPath: task.repo_path,
+    git: null,
+    prompt: fullPrompt,
+    harness: target,
+    agent,
+    model,
+    reasoning,
+    env: {
+      CORRAL_URL: `http://${cfg.host}:${cfg.port}`,
+      CORRAL_TOKEN: cfg.token,
+      CORRAL_TASK_ID: task.id,
+      ...(task.epic_id ? { CORRAL_EPIC_ID: task.epic_id } : {}),
+    },
+  });
+  db.updateTask(task.id, {
+    status: "dispatched",
+    stage: "planning",
+    workspace_mode: workspaceMode,
+    target,
+    target_state: "confirmed",
+    agent,
+    model,
+    reasoning,
+    branch: null,
+    worktree_path: null,
+    terminal_address: session.address,
+  });
+  db.upsertTerminal({
+    address: session.address,
+    task_id: task.id,
+    name: session.name ?? name ?? null,
+    agent: target,
+    last_status: session.status,
+    last_turn: session.turn ?? 0,
+    updated_ms: Date.now(),
+  });
+  logTaskEvent(db, task.id, "prompt", `Started Planning session from Agreement on ${target}`, promptData(fullPrompt, {
+    source: "agreement-plan",
+    harness: target,
+    model,
+    reasoning,
+    agent,
+    session: session.address,
+  }));
+  const updated = db.getTask(task.id);
+  if (updated) hub.broadcast("task.updated", updated);
+  return { address: session.address, worktreePath: session.cwd, branch: "" };
 }

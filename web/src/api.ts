@@ -7,7 +7,7 @@ import type { SessionCleanupReport, SessionCleanupStatus } from "../../shared/se
 // Any 401 surfaces an "unauthorized" state through setUnauthorizedHandler.
 
 import type { AttachmentInput } from "./attachments";
-import type { AgentQuota, ApprovePlanResponse, Config, Epic, EpicDetail, EpicSummary, EpicUsageReport, Item, JiraImportResult, JiraSearchResult, ModelAvailability, ModelCatalog, PlanReview, PlanReviewComment, PlanRevisionsResponse, PlatformRateLimit, Pull, Repo, SessionInfo, Task, TaskEvent, TrackedTerminal, UsageRange, UsageReport } from "./types";
+import type { AgentQuota, AgreementExit, ApprovePlanResponse, Config, Epic, EpicDetail, EpicSummary, EpicUsageReport, InterviewSettings, Item, JiraImportResult, JiraSearchResult, ModelAvailability, ModelCatalog, PlanReview, PlanReviewComment, PlanRevisionsResponse, PlatformRateLimit, Pull, Repo, SessionInfo, Task, TaskAgreementsResponse, TaskEvent, TaskWorkflow, TrackedTerminal, UsageRange, UsageReport, WorkspaceDetection, WorkspaceMode } from "./types";
 
 /** Schedule and run state of a server-side analysis (improvement, skills). */
 export type AnalysisStatus = { intervalDays: number; lastSuccessMs: number | null; lastAttemptMs: number | null; error: string | null; running: boolean };
@@ -193,6 +193,8 @@ export type NewTaskInput = {
   /** Files sent to the agent with the prompt (see web/src/attachments.ts). */
   attachments?: AttachmentInput[];
   kind?: "code" | "review" | "spec" | "ops" | "grill" | "grill-docs";
+  workflow?: TaskWorkflow;
+  workspace_mode?: WorkspaceMode | null;
   /** Required for kind "review": the PR/MR to review. */
   pr_url?: string;
   repo_path?: string;
@@ -283,6 +285,8 @@ export const api = {
   rejectAmendment: (itemId: string): Promise<Item> => post(`/api/items/${itemId}/amendment/reject`),
 
   // ---- tasks ----
+  detectWorkspace: (path: string): Promise<WorkspaceDetection> =>
+    get<WorkspaceDetection>(`/api/workspace/detect${query({ path })}`),
   progression: (): Promise<{ xp: number; level: number; levelXp: number; nextLevelXp: number; tasks: number; inbox: number }> => get("/api/progression"),
   listTasks: (status?: Task["status"]): Promise<Task[]> =>
     get<Task[]>(`/api/tasks${query({ status })}`),
@@ -303,8 +307,24 @@ export const api = {
     input: { revision_id: string; note?: string; comments?: PlanReviewComment[] },
   ): Promise<{ review: PlanReview; item: Item | null; sent_to: string }> =>
     post<{ review: PlanReview; item: Item | null; sent_to: string }>(`/api/tasks/${taskId}/request-plan-changes`, input),
-  approvePlan: (taskId: string, revisionId?: string): Promise<ApprovePlanResponse> =>
-    post<ApprovePlanResponse>(`/api/tasks/${taskId}/approve-plan`, revisionId ? { revision_id: revisionId } : undefined),
+  approvePlan: (
+    taskId: string,
+    revisionId?: string,
+    overrides?: { target?: string; agent?: string | null; model?: string | null; reasoning?: string | null; review?: string | null },
+  ): Promise<ApprovePlanResponse> =>
+    post<ApprovePlanResponse>(`/api/tasks/${taskId}/approve-plan`, {
+      ...(revisionId ? { revision_id: revisionId } : {}),
+      ...(overrides ?? {}),
+    }),
+  getAgreements: (taskId: string): Promise<TaskAgreementsResponse> =>
+    get<TaskAgreementsResponse>(`/api/tasks/${taskId}/agreements`),
+  confirmAgreement: (
+    taskId: string,
+    input: { next: AgreementExit; target?: string; agent?: string | null; model?: string | null; reasoning?: string | null; review?: string | null },
+  ): Promise<{ ok: boolean; next: AgreementExit; task: Task; dispatch?: { address: string; worktreePath: string; branch: string } }> =>
+    post(`/api/tasks/${taskId}/confirm-agreement`, input),
+  requestAgreementChanges: (taskId: string, note: string): Promise<{ ok: boolean; item: Item | null; sent_to: string }> =>
+    post(`/api/tasks/${taskId}/request-agreement-changes`, { note }),
   patchTask: (id: string, input: Partial<Task>): Promise<Task> => patch<Task>(`/api/tasks/${id}`, input),
   remindTask: (id: string, untilMs: number | null, note: string | null = null): Promise<Task> =>
     post<Task>(`/api/tasks/${id}/remind`, { until_ms: untilMs, note }),
@@ -415,7 +435,7 @@ export const api = {
   setSkillsAnalysisSchedule: (intervalDays: number): Promise<AnalysisStatus> => put<AnalysisStatus>("/api/skills-analysis", { intervalDays }),
   runSkillsAnalysis: (): Promise<Task> => post<Task>("/api/skills-analysis/run"),
   getConfig: (): Promise<Config> => get<Config>("/api/config"),
-  putConfig: (input: { jira?: JiraConfigInput; favorites?: import("./types").Favorite[]; reviewers?: import("./types").Reviewer[]; models?: ModelCatalog }): Promise<{ ok: boolean }> =>
+  putConfig: (input: { jira?: JiraConfigInput; favorites?: import("./types").Favorite[]; reviewers?: import("./types").Reviewer[]; models?: ModelCatalog; interview?: InterviewSettings }): Promise<{ ok: boolean }> =>
     put<{ ok: boolean }>("/api/config", input),
 
   // Benchmarks (ADR 0041)

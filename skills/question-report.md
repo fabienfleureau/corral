@@ -55,6 +55,18 @@ curl -s -X POST "{corral_url}/api/reports" \
 Then **wait** for the answer to arrive as input. Keep working only on parts that
 are not blocked by the question.
 
+## Optional passive progress during Building
+
+When executing an approved `agent_plan`, you may emit non-blocking step updates
+so `#/tasks` shows `Building 3/8` without interrupting you or creating an inbox item:
+
+```sh
+curl -s -X POST "{corral_url}/api/reports" \
+  -H "Authorization: Bearer {corral_token}" \
+  -H "Content-Type: application/json" \
+  -d '{"task_id":"{task_id}","kind":"progress","completed":3,"total":8,"current_step":"Update API routes"}'
+```
+
 ## Waiting on something external: park it, do not poll
 
 When the next step depends on something outside your control — a deploy

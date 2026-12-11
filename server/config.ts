@@ -12,6 +12,8 @@ import type { ModelFacts } from "./model-catalog.ts";
 import type { ModelPrice } from "./usage.ts";
 import { DEFAULT_STOPPED_RETRY, type StoppedRetryConfig } from "./stopped-retry.ts";
 import type { SessionCleanupConfig } from "../shared/session-cleanup.ts";
+import type { InterviewSettings } from "./types.ts";
+import { defaultInterviewSettings } from "./workflow.ts";
 
 export type { StoppedRetryConfig, SessionCleanupConfig };
 
@@ -74,9 +76,11 @@ export interface Config {
   stoppedRetry?: Partial<StoppedRetryConfig>;
   /** Scheduled analysis and cleanup of orphaned Corral-owned worker sessions. */
   sessionCleanup?: Partial<SessionCleanupConfig>;
+  /** Unified Interview defaults: per-domain challenge depth and editable checklist (ADR 0042). */
+  interview?: InterviewSettings;
 }
 
-function defaultConfig(): Config {
+export function defaultConfig(): Config {
   const home = homedir();
   const configDir = join(home, ".config", "corral");
   return {
@@ -113,6 +117,7 @@ function defaultConfig(): Config {
       quotaPauseDelaysSec: [...DEFAULT_STOPPED_RETRY.quotaPauseDelaysSec],
     },
     sessionCleanup: { ...DEFAULT_SESSION_CLEANUP },
+    interview: defaultInterviewSettings(),
     models: {},
     reviewers: [
       { name: "cubic", command: "cubic review --base {base_branch} --json" },

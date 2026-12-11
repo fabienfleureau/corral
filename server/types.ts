@@ -24,6 +24,99 @@ export type ReviewOutcome = "published" | "skipped";
 
 export type TaskKind = "code" | "review" | "spec" | "analysis" | "ops" | "grill" | "grill-docs";
 
+export type TaskStage =
+  | "draft"
+  | "interview"
+  | "agreement"
+  | "planning"
+  | "awaiting_approval"
+  | "approved"
+  | "building"
+  | "done";
+
+export type WorkspaceMode = "repo" | "multi-repo" | "folder";
+export type WorkflowPreset = "direct" | "plan" | "interview";
+export type ChallengeDomain = "product" | "ux" | "planning" | "technical";
+export type ChallengeLevel = "light" | "balanced" | "deep";
+export type ChallengeDepth = Record<ChallengeDomain, ChallengeLevel>;
+
+export interface TaskWorkflow {
+  preset: WorkflowPreset;
+  challenge_depth?: ChallengeDepth;
+  docs_only?: boolean;
+}
+
+export interface TaskProgress {
+  completed: number;
+  total: number;
+  current_step?: string;
+  updated_ms: number;
+}
+
+export type ChecklistAspectStatus = "open" | "discussing" | "settled" | "na";
+
+export interface ChecklistStatusItem {
+  aspect: string;
+  status: ChecklistAspectStatus;
+}
+
+export interface ChecklistTemplateItem {
+  id: string;
+  domain: ChallengeDomain;
+  aspect: string;
+  prompt: string;
+}
+
+export interface InterviewSettings {
+  default_depth: ChallengeDepth;
+  repo_depths?: Record<string, ChallengeDepth>;
+  checklist: ChecklistTemplateItem[];
+}
+
+export interface AgreementDecision {
+  domain: string;
+  summary: string;
+  decided_by: "human" | "recommended" | "delegated";
+}
+
+export type AgreementExit = "finish" | "docs" | "plan" | "build";
+
+export interface TaskAgreement {
+  id: string;
+  task_id: string;
+  version: number;
+  headline: string;
+  decisions: AgreementDecision[];
+  out_of_scope: string;
+  risks: string;
+  recommended_next?: AgreementExit | null;
+  chosen_next: AgreementExit | null;
+  created_ms: number;
+}
+
+export interface AgentPlanStep {
+  step: string;
+  verify?: string;
+}
+
+export interface WorkspaceDetection {
+  exists: boolean;
+  mode: WorkspaceMode | null;
+  repo_count: number;
+  repos: string[];
+  is_registered: boolean;
+  canonical_path: string;
+}
+
+export interface ChildProgressSummary {
+  total: number;
+  done: number;
+  merged: number;
+  waiting_question: number;
+  building: number;
+  open: number;
+}
+
 /** One sub-task a spec proposes. `repo` is a directory relative to the spec task's folder. */
 export interface PlanSubtask {
   repo: string;
@@ -36,20 +129,28 @@ export interface PlanSubtask {
 export interface TaskSpec {
   contract: string;
   subtasks: PlanSubtask[];
+  /** One-screen human summary (ADR 0042). */
+  human_plan?: string;
+  /** Numbered execution steps for the agent (ADR 0042). */
+  agent_plan?: AgentPlanStep[];
   /** Current immutable revision id in `plan_revisions` (absent on legacy rows). */
   revision_id?: string;
   /** Monotonic revision number for this spec task (1, 2, ...). */
   version?: number;
   /** Set once approved: the ids of the code tasks created from `subtasks`. */
   children?: string[];
+  /** Set once approved for mono-repo plans (ADR 0042). */
+  approved_at_ms?: number;
 }
 
-/** One immutable plan snapshot submitted for a multi-repo `spec` task. */
+/** One immutable plan snapshot submitted for a planning task. */
 export interface PlanRevision {
   id: string;
   task_id: string;
   version: number;
   title: string;
+  human_plan?: string;
+  agent_plan?: AgentPlanStep[];
   contract: string;
   subtasks: PlanSubtask[];
   markdown: string;
@@ -231,6 +332,16 @@ export interface Task {
   /** The task this side question belongs to: a read-only `ops` task opened on
    *  that task's folder or worktree, answered in the inbox (server/task-fork.ts). */
   tangent_of?: string | null;
+  /** Unified workflow lifecycle stage (ADR 0042). */
+  stage?: TaskStage | null;
+  /** Detected workspace mode: repo, multi-repo, or folder (ADR 0042). */
+  workspace_mode?: WorkspaceMode | null;
+  /** JSON {@link TaskWorkflow}: preset, challenge depth, docs_only (ADR 0042). */
+  workflow_json?: string | null;
+  /** JSON {@link TaskProgress}: passive build step progress (ADR 0042). */
+  progress_json?: string | null;
+  /** Aggregated child task progress for multi-repo parents (populated on read). */
+  child_summary?: ChildProgressSummary | null;
   status: TaskStatus;
   terminal_address: string | null;
   exit_code: number | null;
@@ -257,7 +368,7 @@ export function taskLabel(task: Pick<Task, "title" | "prompt">): string {
   return task.title.trim() || task.prompt.trim().split("\n")[0].slice(0, 80) || "Untitled task";
 }
 
-export type ItemKind = "question" | "pr" | "digest" | "plan" | "launch" | "amendment" | "escalation" | "wait";
+export type ItemKind = "question" | "pr" | "digest" | "plan" | "agreement" | "launch" | "amendment" | "escalation" | "wait";
 export type ItemStatus = "open" | "resolved" | "archived";
 
 export interface Item {
@@ -286,6 +397,8 @@ export interface Item {
   elicitation?: string | null;
   /** Observe-only PR risk triage JSON ({tier, depth, mode, reasons, source}). */
   triage?: string | null;
+  /** JSON {@link ChecklistStatusItem}[]: aspect coverage reported by an interview round (ADR 0042). */
+  checklist_status?: string | null;
   created_ms: number;
   updated_ms: number;
   resolved_ms: number | null;
