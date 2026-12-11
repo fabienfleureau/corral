@@ -181,4 +181,7 @@ synthetic replay runs never pollute `tasks`, `items`, `terminals`, or
 detached git worktree (`git worktree add --detach`) via `WorkerBackend` with
 `taskId: null` and `git: null`, captures `git diff`, runs optional
 deterministic verification checks, and scores non-empty diffs using a blind
-2–3 judge panel over `WorkerBackend` on a 4-dimension rubric.
+2–3 judge panel over `WorkerBackend` on a 4-dimension rubric. A run's
+`concurrency` is filled from `harness | provider | model` lanes
+(`BenchmarkLaneQueue`) so parallel attempts hit different rate-limit budgets
+before any lane stacks ([ADR 0043](adr/0043-benchmark-lane-aware-concurrency.md)).
