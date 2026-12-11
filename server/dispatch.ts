@@ -21,6 +21,7 @@ import { logTaskEvent, promptData } from "./task-events.ts";
 import { ensureTaskTitle } from "./task-title.ts";
 import type { WorkerBackend, WorkerDelegate, WorkerSession } from "./worker.ts";
 import { taskLabel, type Task } from "./types.ts";
+import { effectiveWorkspaceMode, readWorkflow } from "./workflow.ts";
 
 export function slugify(s: string, max = 40): string {
   const slug = s
@@ -131,15 +132,16 @@ export function questionConvention(
   reviewAgent: { name: string; baseBranch: string } | null = null,
 ): string {
   const read = (name: string, fallback: string): string => readSkill(cfg, name, fallback);
+  const workflow = readWorkflow(task);
+  const isInterview = task.kind === "grill" || task.kind === "grill-docs" || (task.kind === "code" && workflow.preset === "interview");
+  const isPlanning = task.kind === "spec" || (task.kind === "code" && workflow.preset === "plan");
   // A review must not commit, push or open a PR: its convention replaces both
   // the finish flow of question-report.md and the PR loop.
-  // A spec task never commits or opens a PR: it reports a plan instead.
-  const grillDocs = task.kind === "grill-docs";
-  // A docs interview in a plain folder has no branch to push and no PR to
-  // open: it writes in place and reports like an ops task.
+  // An interview or planning task never commits or opens a PR upfront (ADR 0042 Q6).
+  const grillDocs = task.kind === "grill-docs" || Boolean(workflow.docs_only);
   const docsWithPr = grillDocs && grillDocsInRepo;
-  const parts = task.kind === "grill" || grillDocs
-    ? [read("grill.md", "Interview the human in rounds and report each full round to Corral."), docsWithPr ? read("question-report.md", "") : read("ops.md", ""), ...(docsWithPr ? [read("pr-loop.md", "")] : [])]
+  const parts = isInterview
+    ? [read("grill.md", "Interview the human in rounds and report each full round to Corral."), read("ops.md", "")]
     : task.kind === "analysis"
     ? [read("analysis.md", "Analyze the evidence and report a digest. Do not change files.")]
     : task.kind === "ops"
@@ -150,17 +152,17 @@ export function questionConvention(
       : "Do the task in this folder. No branch, no commit, no PR. Report what you did to Corral.")]
     : task.kind === "review"
     ? [read("review.md", "Review the PR/MR. Do not change code. Ask before posting any comment.")]
-    : task.kind === "spec"
-    ? [read("spec.md", "Write the contract between the sub-projects and report it as a plan. Do not change code.")]
+    : isPlanning
+    ? [read("spec.md", "Write the plan and report it via POST /api/reports with kind=\"plan\". Do not change code.")]
     : [
       read("question-report.md", "When you need the human, ask clearly and wait. Do not guess."),
       read("pr-loop.md", ""),
     ];
-  if (task.kind !== "review" && task.kind !== "spec" && task.kind !== "analysis" && reviewCommand) {
+  if (task.kind !== "review" && !isPlanning && !isInterview && task.kind !== "analysis" && reviewCommand) {
     // A callback replacement, not a string: review commands legitimately contain
     // `$` sequences ($$, $&, $') that replaceAll would otherwise expand.
     parts.push(read("pre-pr-review.md", "").replaceAll("{review_command}", () => reviewCommand));
-  } else if (task.kind !== "review" && task.kind !== "spec" && task.kind !== "analysis" && reviewAgent) {
+  } else if (task.kind !== "review" && !isPlanning && !isInterview && task.kind !== "analysis" && reviewAgent) {
     const fallback = "Before opening the PR/MR, send your changes to the `{review_agent}` sub-agent for review with `sys_session_send`. Fix each finding or say why you decline it.";
     parts.push(
       read("pre-pr-delegate-review.md", fallback)
@@ -301,11 +303,14 @@ export async function dispatchTask(
     void ensureTaskTitle(db, { broadcast() {} }, task.id);
     task = db.getTask(task.id) ?? task;
   }
-  const spec = task.kind === "spec";
+  const workflow = readWorkflow(task);
+  const unifiedCode = !task.kind || task.kind === "code";
+  const spec = task.kind === "spec" || (unifiedCode && workflow.preset === "plan");
   const analysis = task.kind === "analysis";
   const ops = task.kind === "ops";
-  const grill = task.kind === "grill";
-  const grillDocs = task.kind === "grill-docs";
+  const grill = task.kind === "grill" || (unifiedCode && workflow.preset === "interview" && !workflow.docs_only);
+  const grillDocs = task.kind === "grill-docs" || (unifiedCode && workflow.preset === "interview" && Boolean(workflow.docs_only));
+  const isInterview = grill || grillDocs;
   const isGit = (): boolean => {
     try {
       gitToplevel(task.repo_path);
@@ -314,22 +319,21 @@ export async function dispatchTask(
       return false;
     }
   };
-  if (spec || ops || grill || grillDocs) {
-    // Interviews, specs and ops tasks take any folder, git repository or not.
+  if (spec || ops || isInterview) {
+    // Interviews, plans and ops tasks take any folder, git repository or not.
     if (!isDirectory(task.repo_path)) throw new Error(`not a directory: ${task.repo_path}`);
   } else if (!isGit()) {
     throw new Error(`not a git repository: ${task.repo_path}`);
   }
   // Docs interviews isolate their changes in a worktree when the folder is a
-  // repository. In a plain folder they work in place and report a digest.
+  // repository, created on demand when the Agreement exits to Docs (ADR 0042 Q6).
   const docsInRepo = grillDocs && isGit();
 
   const review = task.kind === "review";
   if (review && !task.pr_url) throw new Error("review task has no PR/MR URL");
-  // A review reads the MR head without checking it out: no worktree, no branch.
-  // A spec, analysis or ops task uses a folder as context and never creates one.
-  const noBranch = review || spec || analysis || ops || grill || (grillDocs && !docsInRepo);
-  const useWorktree = !noBranch && (grillDocs || opts.useWorktree !== false);
+  // Interview and Planning stages run read-only in place with no worktree (ADR 0042 Q6).
+  const noBranch = review || spec || analysis || ops || isInterview;
+  const useWorktree = !noBranch && opts.useWorktree !== false;
   const originalBranch = task.branch ?? branchName(task);
   let branch = originalBranch;
 
@@ -420,8 +424,19 @@ export async function dispatchTask(
     throw new Error(`dispatch failed: ${err instanceof Error ? err.message : err}`);
   }
 
+  const nextStage = isInterview
+    ? "interview"
+    : spec
+    ? "planning"
+    : !review && !analysis && !ops
+    ? "building"
+    : task.stage ?? null;
+  const workspaceMode = task.workspace_mode ?? effectiveWorkspaceMode(task, db);
+
   db.updateTask(task.id, {
     status: "dispatched",
+    stage: nextStage,
+    workspace_mode: workspaceMode,
     target,
     target_state: "confirmed",
     agent: opts.agent === undefined ? task.agent ?? null : opts.agent,

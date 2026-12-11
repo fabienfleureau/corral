@@ -178,7 +178,8 @@ test("interview modes dispatch the selected skill and isolate documentation chan
     assert.match(prompt, new RegExp(`Interview mode: \\*\\*${kind === "grill" ? "discussion" : "documentation"}\\*\\*`));
     assert.match(prompt, /complete round as a single question report/);
     assert.match(prompt, new RegExp(`Documentation output: \\*\\*${kind === "grill" ? "the working folder" : "a git worktree"}`));
-    assert.equal(started.at(-1)!.git === null, kind === "grill");
+    // ADR 0042 Q6: Interview runs read-only in place; worktrees are created on demand at Building/Docs exit.
+    assert.equal(started.at(-1)!.git, null);
   }
 }));
 

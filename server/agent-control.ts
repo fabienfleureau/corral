@@ -6,7 +6,8 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./db.ts";
 import type { WorkerBackend } from "./worker.ts";
-import type { Item, Task } from "./types.ts";
+import type { Item, Task, TaskKind, WorkflowPreset, WorkspaceMode } from "./types.ts";
+import { detectWorkspace, validatePresetForWorkspace } from "./workflow.ts";
 import { taskLabel } from "./types.ts";
 import { logTaskEvent, oneLine, promptData } from "./task-events.ts";
 import { resumeSnoozedItems } from "./capture.ts";
@@ -34,6 +35,8 @@ export const MCP_TOOLS = [
         prompt: { type: "string", description: "What the agent should do" },
         repo: { type: "string", description: "Repository folder, optional" },
         target: { type: "string", enum: ["", "claude", "codex", "opencode"], description: "Preferred harness, optional" },
+        kind: { type: "string", enum: ["code", "spec", "grill", "grill-docs"], description: "Task kind (optional, defaults to code)" },
+        preset: { type: "string", enum: ["direct", "plan", "interview"], description: "Workflow preset (optional, defaults to direct)" },
       },
       required: ["title"],
       additionalProperties: false,
@@ -280,14 +283,37 @@ async function callTool(state: AgentState, name: string, args: unknown): Promise
     const prompt = text(a.prompt, 20_000);
     const repo = text(a.repo, 1000);
     const target = text(a.target, 40);
+    const rawKind = text(a.kind, 20) || "code";
+    const rawPreset = text(a.preset, 20);
     if (!title && !prompt) return toolError("A title or a prompt is required.");
     if (target && !["claude", "codex", "opencode"].includes(target)) return toolError("Harness must be claude, codex or opencode.");
+    if (!["code", "spec", "grill", "grill-docs"].includes(rawKind)) return toolError("Kind must be code, spec, grill or grill-docs.");
+    if (rawPreset && !["direct", "plan", "interview"].includes(rawPreset)) return toolError("Preset must be direct, plan or interview.");
+    const kind = rawKind as TaskKind;
+    const preset: WorkflowPreset = rawPreset
+      ? (rawPreset as WorkflowPreset)
+      : kind === "spec"
+      ? "plan"
+      : kind === "grill" || kind === "grill-docs"
+      ? "interview"
+      : "direct";
+    const detected = repo ? detectWorkspace(repo, state.db) : null;
+    const workspaceMode: WorkspaceMode | null = kind === "spec" ? "multi-repo" : detected?.mode ?? null;
+    if (workspaceMode) {
+      const mismatch = validatePresetForWorkspace(preset, workspaceMode);
+      if (mismatch) return toolError(mismatch);
+    }
+    const workflow = {
+      preset,
+      ...(kind === "grill-docs" ? { docs_only: true } : {}),
+    };
     const now = Date.now();
     const task: Task = {
-      id: randomUUID(), title, prompt, kind: "code", repo_path: repo, target, target_state: "suggested",
+      id: randomUUID(), title, prompt, kind, repo_path: repo, target, target_state: "suggested",
       model: null, reasoning: null, base_branch: null, branch: null, worktree_path: null, assignee: null,
-      jira_key: null, jira_url: null, jira_parent_key: null, pr_url: null, pr_meta: null, status: "open",
-      terminal_address: null, exit_code: null, created_ms: now, updated_ms: now,
+      jira_key: null, jira_url: null, jira_parent_key: null, pr_url: null, pr_meta: null,
+      stage: "draft", workspace_mode: workspaceMode, workflow_json: JSON.stringify(workflow),
+      status: "open", terminal_address: null, exit_code: null, created_ms: now, updated_ms: now,
     };
     state.db.insertTask(task);
     state.db.recordMetric("task.created", task.id, { source: "agent" });

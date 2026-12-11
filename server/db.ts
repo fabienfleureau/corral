@@ -4,6 +4,9 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { StatementSync } from "node:sqlite";
 import type {
+  AgentPlanStep,
+  AgreementDecision,
+  AgreementExit,
   BenchmarkAttempt,
   BenchmarkAttemptStatus,
   BenchmarkCandidateConf,
@@ -32,6 +35,7 @@ import type {
   PlanSubtask,
   Repo,
   Task,
+  TaskAgreement,
   TaskAttachment,
   TaskStatus,
   TrackedTerminal,
@@ -245,6 +249,21 @@ CREATE TABLE IF NOT EXISTS plan_revisions (
   UNIQUE(task_id, version)
 );
 CREATE INDEX IF NOT EXISTS idx_plan_revisions_task ON plan_revisions(task_id, version);
+
+CREATE TABLE IF NOT EXISTS task_agreements (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  headline TEXT NOT NULL,
+  decisions_json TEXT NOT NULL,
+  out_of_scope TEXT NOT NULL,
+  risks TEXT NOT NULL,
+  recommended_next TEXT,
+  chosen_next TEXT,
+  created_ms INTEGER NOT NULL,
+  UNIQUE(task_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_task_agreements_task ON task_agreements(task_id, version);
 
 CREATE TABLE IF NOT EXISTS plan_reviews (
   id TEXT PRIMARY KEY,
@@ -462,6 +481,7 @@ export class Db {
       // Deliberate reminders before the column existed are in the metrics log.
       this.raw.exec(`UPDATE items SET reminder_count = (SELECT COUNT(*) FROM metrics_events WHERE name = 'item.reminded' AND ref = items.id)`);
     }
+    if (!names.has("checklist_status")) this.raw.exec(`ALTER TABLE items ADD COLUMN checklist_status TEXT`);
 
     const agentCols = new Set((this.raw.prepare("PRAGMA table_info(epic_agents)").all() as { name: string }[]).map((c) => c.name));
     // A human answer to an inbox escalation, kept until a cycle can consume it.
@@ -501,6 +521,13 @@ export class Db {
     }
     if (!taskNames.has("forked_from")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN forked_from TEXT`);
     if (!taskNames.has("tangent_of")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN tangent_of TEXT`);
+    if (!taskNames.has("stage")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN stage TEXT`);
+    if (!taskNames.has("workspace_mode")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN workspace_mode TEXT`);
+    if (!taskNames.has("workflow_json")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN workflow_json TEXT`);
+    if (!taskNames.has("progress_json")) this.raw.exec(`ALTER TABLE tasks ADD COLUMN progress_json TEXT`);
+    const planRevCols = this.raw.prepare("PRAGMA table_info(plan_revisions)").all() as { name: string }[];
+    if (!planRevCols.some((c) => c.name === "human_plan")) this.raw.exec(`ALTER TABLE plan_revisions ADD COLUMN human_plan TEXT NOT NULL DEFAULT ''`);
+    if (!planRevCols.some((c) => c.name === "agent_plan_json")) this.raw.exec(`ALTER TABLE plan_revisions ADD COLUMN agent_plan_json TEXT NOT NULL DEFAULT '[]'`);
     const epicCols = this.raw.prepare("PRAGMA table_info(epics)").all() as { name: string }[];
     if (!epicCols.some((c) => c.name === "design_block_hash")) this.raw.exec(`ALTER TABLE epics ADD COLUMN design_block_hash TEXT`);
     if (!epicCols.some((c) => c.name === "favorite_name")) this.raw.exec(`ALTER TABLE epics ADD COLUMN favorite_name TEXT`);
@@ -581,14 +608,14 @@ export class Db {
       `INSERT INTO tasks (id, title, prompt, repo_path, target, target_state, base_branch, branch,
         worktree_path, assignee, jira_key, jira_url, jira_parent_key, jira_status, pr_url, pr_meta, handoff, status, terminal_address,
         exit_code, created_ms, updated_ms, model, reasoning, agent, kind, review, parent_task_id, spec, epic_id, repeat_of, retry_of,
-        merged_from, forked_from, tangent_of)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        merged_from, forked_from, tangent_of, stage, workspace_mode, workflow_json, progress_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       t.id, t.title, t.prompt, t.repo_path, t.target, t.target_state, t.base_branch, t.branch,
       t.worktree_path, t.assignee, t.jira_key, t.jira_url, t.jira_parent_key, t.jira_status ?? null, t.pr_url, t.pr_meta ?? null,
       t.handoff ?? null, t.status, t.terminal_address, t.exit_code, t.created_ms, t.updated_ms, t.model ?? null, t.reasoning ?? null, t.agent ?? null,
       t.kind ?? "code", t.review ?? null, t.parent_task_id ?? null, t.spec ?? null, t.epic_id ?? null, t.repeat_of ?? null, t.retry_of ?? null,
-      t.merged_from ?? null, t.forked_from ?? null, t.tangent_of ?? null,
+      t.merged_from ?? null, t.forked_from ?? null, t.tangent_of ?? null, t.stage ?? null, t.workspace_mode ?? null, t.workflow_json ?? null, t.progress_json ?? null,
     );
   }
 
@@ -651,6 +678,10 @@ export class Db {
   attachmentCounts(): Map<string, number> {
     const rows = this.stmt(`SELECT task_id, COUNT(*) AS n FROM task_attachments GROUP BY task_id`).all() as unknown as { task_id: string; n: number }[];
     return new Map(rows.map((r) => [r.task_id, Number(r.n)]));
+  }
+
+  listChildTasks(parentTaskId: string): Task[] {
+    return this.stmt(`SELECT * FROM tasks WHERE parent_task_id = ? ORDER BY created_ms ASC`).all(parentTaskId) as unknown as Task[];
   }
 
   getTask(id: string): Task | null {
@@ -960,12 +991,13 @@ export class Db {
     this.stmt(
       `INSERT INTO items (id, kind, status, title, summary, body, context, options, ready, handling, source_ref, task_id, structured,
         created_ms, updated_ms, resolved_ms, snooze_until_ms, elicitation, triage, decision, next_step,
-        reminder_until_ms, reminder_note, reminder_count)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        reminder_until_ms, reminder_note, reminder_count, checklist_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       i.id, i.kind, i.status, i.title, i.summary, i.body, i.context, i.options, i.ready, i.handling ?? 0, i.source_ref, i.task_id,
       i.structured, i.created_ms, i.updated_ms, i.resolved_ms, i.snooze_until_ms, i.elicitation ?? null, i.triage ?? null,
       i.decision ?? null, i.next_step ?? null, i.reminder_until_ms ?? null, i.reminder_note ?? null, i.reminder_count ?? 0,
+      i.checklist_status ?? null,
     );
   }
 
@@ -1230,23 +1262,36 @@ export class Db {
 
   insertPlanRevision(rev: PlanRevision): void {
     this.stmt(
-      `INSERT INTO plan_revisions (id, task_id, version, title, contract, subtasks_json, markdown, created_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(rev.id, rev.task_id, rev.version, rev.title, rev.contract, JSON.stringify(rev.subtasks), rev.markdown, rev.created_ms);
+      `INSERT INTO plan_revisions (id, task_id, version, title, contract, subtasks_json, markdown, human_plan, agent_plan_json, created_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      rev.id,
+      rev.task_id,
+      rev.version,
+      rev.title,
+      rev.contract,
+      JSON.stringify(rev.subtasks),
+      rev.markdown,
+      rev.human_plan ?? "",
+      JSON.stringify(rev.agent_plan ?? []),
+      rev.created_ms,
+    );
   }
 
   listPlanRevisions(taskId: string): PlanRevision[] {
     const rows = this.stmt(
-      `SELECT id, task_id, version, title, contract, subtasks_json, markdown, created_ms
+      `SELECT id, task_id, version, title, contract, subtasks_json, markdown, human_plan, agent_plan_json, created_ms
        FROM plan_revisions WHERE task_id = ? ORDER BY version ASC`,
     ).all(taskId) as unknown as {
-      id: string; task_id: string; version: number; title: string; contract: string; subtasks_json: string; markdown: string; created_ms: number;
+      id: string; task_id: string; version: number; title: string; contract: string; subtasks_json: string; markdown: string; human_plan?: string; agent_plan_json?: string; created_ms: number;
     }[];
     return rows.map((r) => ({
       id: r.id,
       task_id: r.task_id,
       version: r.version,
       title: r.title,
+      human_plan: r.human_plan ?? "",
+      agent_plan: r.agent_plan_json ? (JSON.parse(r.agent_plan_json) as AgentPlanStep[]) : [],
       contract: r.contract,
       subtasks: JSON.parse(r.subtasks_json) as PlanSubtask[],
       markdown: r.markdown,
@@ -1256,10 +1301,10 @@ export class Db {
 
   getLatestPlanRevision(taskId: string): PlanRevision | null {
     const r = this.stmt(
-      `SELECT id, task_id, version, title, contract, subtasks_json, markdown, created_ms
+      `SELECT id, task_id, version, title, contract, subtasks_json, markdown, human_plan, agent_plan_json, created_ms
        FROM plan_revisions WHERE task_id = ? ORDER BY version DESC LIMIT 1`,
     ).get(taskId) as unknown as {
-      id: string; task_id: string; version: number; title: string; contract: string; subtasks_json: string; markdown: string; created_ms: number;
+      id: string; task_id: string; version: number; title: string; contract: string; subtasks_json: string; markdown: string; human_plan?: string; agent_plan_json?: string; created_ms: number;
     } | undefined;
     if (!r) return null;
     return {
@@ -1267,11 +1312,82 @@ export class Db {
       task_id: r.task_id,
       version: r.version,
       title: r.title,
+      human_plan: r.human_plan ?? "",
+      agent_plan: r.agent_plan_json ? (JSON.parse(r.agent_plan_json) as AgentPlanStep[]) : [],
       contract: r.contract,
       subtasks: JSON.parse(r.subtasks_json) as PlanSubtask[],
       markdown: r.markdown,
       created_ms: r.created_ms,
     };
+  }
+
+  // ---- task agreements ----
+
+  insertTaskAgreement(a: TaskAgreement): void {
+    this.stmt(
+      `INSERT INTO task_agreements (id, task_id, version, headline, decisions_json, out_of_scope, risks, recommended_next, chosen_next, created_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      a.id,
+      a.task_id,
+      a.version,
+      a.headline,
+      JSON.stringify(a.decisions),
+      a.out_of_scope,
+      a.risks,
+      a.recommended_next ?? null,
+      a.chosen_next ?? null,
+      a.created_ms,
+    );
+  }
+
+  listTaskAgreements(taskId: string): TaskAgreement[] {
+    const rows = this.stmt(
+      `SELECT id, task_id, version, headline, decisions_json, out_of_scope, risks, recommended_next, chosen_next, created_ms
+       FROM task_agreements WHERE task_id = ? ORDER BY version ASC`,
+    ).all(taskId) as unknown as {
+      id: string; task_id: string; version: number; headline: string; decisions_json: string; out_of_scope: string; risks: string; recommended_next: string | null; chosen_next: string | null; created_ms: number;
+    }[];
+    return rows.map((r) => ({
+      id: r.id,
+      task_id: r.task_id,
+      version: r.version,
+      headline: r.headline,
+      decisions: JSON.parse(r.decisions_json) as AgreementDecision[],
+      out_of_scope: r.out_of_scope,
+      risks: r.risks,
+      recommended_next: (r.recommended_next as AgreementExit | null) ?? null,
+      chosen_next: (r.chosen_next as AgreementExit | null) ?? null,
+      created_ms: r.created_ms,
+    }));
+  }
+
+  getLatestTaskAgreement(taskId: string): TaskAgreement | null {
+    const r = this.stmt(
+      `SELECT id, task_id, version, headline, decisions_json, out_of_scope, risks, recommended_next, chosen_next, created_ms
+       FROM task_agreements WHERE task_id = ? ORDER BY version DESC LIMIT 1`,
+    ).get(taskId) as unknown as {
+      id: string; task_id: string; version: number; headline: string; decisions_json: string; out_of_scope: string; risks: string; recommended_next: string | null; chosen_next: string | null; created_ms: number;
+    } | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      task_id: r.task_id,
+      version: r.version,
+      headline: r.headline,
+      decisions: JSON.parse(r.decisions_json) as AgreementDecision[],
+      out_of_scope: r.out_of_scope,
+      risks: r.risks,
+      recommended_next: (r.recommended_next as AgreementExit | null) ?? null,
+      chosen_next: (r.chosen_next as AgreementExit | null) ?? null,
+      created_ms: r.created_ms,
+    };
+  }
+
+  updateTaskAgreement(id: string, patch: { chosen_next?: AgreementExit | null }): void {
+    if (patch.chosen_next !== undefined) {
+      this.stmt(`UPDATE task_agreements SET chosen_next = ? WHERE id = ?`).run(patch.chosen_next, id);
+    }
   }
 
   insertPlanReview(review: PlanReview): void {

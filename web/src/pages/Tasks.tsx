@@ -15,7 +15,7 @@ import { mergedFromIds, mergeSelectionError } from "../task-merge";
 import { toAttachmentInputs } from "../attachment-input";
 import { PromptAttachments } from "../PromptAttachments";
 import type { DispatchResult, NewTaskInput } from "../api";
-import type { AgentQuota, Context, Favorite, JiraSearchResult, ModelAvailability, ModelCatalog, Repo, Reviewer, Task } from "../types";
+import type { AgentQuota, Context, Favorite, JiraSearchResult, ModelAvailability, ModelCatalog, Repo, Reviewer, Task, TaskProgress, TaskStage, WorkflowPreset, WorkspaceDetection } from "../types";
 import { modelFactsReport, retentionLabel } from "../model-indicators";
 import { usePeakNow } from "../use-peak-now";
 import type { HarnessModels, ModelFactsReport, ModelSelection } from "../model-indicators";
@@ -45,6 +45,65 @@ const OUTCOME_TITLE: Record<NonNullable<Task["outcome"]>, string> = {
   closed: "The task's PR was closed without merging",
   reported: "The agent reported done; the task had no PR",
 };
+
+const STAGE_LABEL: Record<TaskStage, string> = {
+  draft: "Draft",
+  interview: "Interview",
+  agreement: "Agreement",
+  planning: "Planning",
+  awaiting_approval: "Awaiting approval",
+  approved: "Approved",
+  building: "Building",
+  done: "Done",
+};
+
+function parseProgress(raw: string | null | undefined): TaskProgress | null {
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw) as Partial<TaskProgress>;
+    if (typeof p.completed === "number" && typeof p.total === "number" && p.total > 0) {
+      return { completed: p.completed, total: p.total, current_step: p.current_step, updated_ms: p.updated_ms ?? 0 };
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function stageBadge(task: Task): { label: string; title?: string; tone: string } | null {
+  if (task.kind === "review" || task.kind === "ops" || task.kind === "analysis") return null;
+  const stage: TaskStage | null = task.stage ?? null;
+  if (!stage && task.kind !== "spec" && task.kind !== "grill" && task.kind !== "grill-docs") return null;
+  const effective: TaskStage = stage ?? (
+    task.status === "done" || task.status === "archived"
+      ? "done"
+      : task.status === "open"
+      ? "draft"
+      : task.kind === "spec"
+      ? "planning"
+      : task.kind === "grill" || task.kind === "grill-docs"
+      ? "interview"
+      : "building"
+  );
+  if (effective === "building") {
+    if (task.child_summary && task.child_summary.total > 0) {
+      const s = task.child_summary;
+      const label = s.waiting_question > 0
+        ? `Building · ${s.waiting_question}/${s.total} waiting`
+        : s.merged > 0
+        ? `Building · ${s.merged}/${s.total} PRs`
+        : `Building · ${s.done}/${s.total} done`;
+      return { label, title: `${s.done}/${s.total} child tasks done, ${s.merged} PRs merged`, tone: "stage-building" };
+    }
+    const prog = parseProgress(task.progress_json);
+    if (prog) {
+      return {
+        label: `Building ${prog.completed}/${prog.total}`,
+        title: prog.current_step ? `Current step: ${prog.current_step}` : undefined,
+        tone: "stage-building",
+      };
+    }
+  }
+  return { label: STAGE_LABEL[effective], tone: `stage-${effective}` };
+}
 
 export function TasksPage({ eventVersion, refresh }: { eventVersion: number; refresh: () => void }) {
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -635,6 +694,10 @@ function TaskRow({
         </div>
         <div className="task-sub">
           <span className={`badge status-${task.status}`} title={task.worktree_path ? `Worktree: ${task.worktree_path}` : undefined}>{task.status}</span>
+          {(() => {
+            const sb = stageBadge(task);
+            return sb ? <span className={`badge badge-stage ${sb.tone}`} title={sb.title}>{sb.label}</span> : null;
+          })()}
           <TaskIdButton id={task.id} />
           {task.outcome ? <span className={`badge outcome-${task.outcome}`} title={OUTCOME_TITLE[task.outcome]}>{OUTCOME_LABEL[task.outcome]}</span> : null}
           {task.reminder_until_ms ? (
@@ -1028,25 +1091,23 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
   const now = usePeakNow();
   const [favorites, setFavorites] = useState<Favorite[]>([]);
   useEffect(() => { api.getConfig().then((cfg) => setFavorites(cfg.favorites ?? [])).catch(() => undefined); }, []);
-  const [kind, setKind] = useState<"code" | "review" | "spec" | "grill" | "grill-docs">("code");
+  const [mode, setMode] = useState<"task" | "review">("task");
+  const [preset, setPreset] = useState<WorkflowPreset>("direct");
   const [prUrl, setPrUrl] = useState("");
   const [prompt, setPrompt] = useState(prefill?.text ?? "");
   /** Files dropped, pasted or picked for the prompt; sent with the task. */
   const [files, setFiles] = useState<File[]>([]);
-  /** An explicit repo pick wins over the one detected from the PR/MR URL. */
-  const [manualRepo, setManualRepo] = useState<string | null>(null);
+  /** An explicit workspace path wins over the default repo. */
+  const [workspaceInput, setWorkspaceInput] = useState<string | null>(null);
   const [autoRepo, setAutoRepo] = useState<string | null>(null);
   const [repoMatch, setRepoMatch] = useState<{ name: string; via: "remote" | "name" } | null>(null);
+  const [detection, setDetection] = useState<WorkspaceDetection | null>(null);
+  const [detectBusy, setDetectBusy] = useState(false);
   const [target, setTarget] = useState("");
   const [agent, setAgent] = useState("");
   const [settings, setSettings] = useState<Record<string, { model: string; reasoning: string }>>({});
-  const [repoPath, setRepoPath] = useState("");
-  /** null reads as "use the last used folder"; an empty string is a deliberate clear. */
-  const [specFolder, setSpecFolder] = useState<string | null>(null);
   /** Folders this browser used for multi-repo tasks, last used first. */
   const [specFolderUses, setSpecFolderUses] = useState<SpecFolderUse[]>(() => loadSpecFolderUses(browserStorage()));
-  /** null follows the selected repo; a typed path may be any folder, git repo or not. */
-  const [grillFolder, setGrillFolder] = useState<string | null>(null);
   const [baseBranch, setBaseBranch] = useState("");
   const [reviewName, setReviewName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1061,7 +1122,7 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
     if (!prefill) return;
     onPrefillHandled();
     if (prefill.prUrl) {
-      setKind("review");
+      setMode("review");
       setPrUrl(prefill.prUrl);
       setPrefilled("review");
       const frame = requestAnimationFrame(() => {
@@ -1070,7 +1131,7 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
       });
       return () => cancelAnimationFrame(frame);
     }
-    setKind("code");
+    setMode("task");
     setPrompt(prefill.text ?? "");
     setPrefilled("selection");
     const frame = requestAnimationFrame(() => {
@@ -1084,38 +1145,69 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
     setPrompt("");
     setFiles([]);
     setPrUrl("");
-    setManualRepo(null);
+    setWorkspaceInput(null);
     setAutoRepo(null);
     setRepoMatch(null);
-    setRepoPath("");
-    setSpecFolder(null);
-    setGrillFolder(null);
     setBaseBranch("");
     setError(null);
     setPrefilled(null);
   };
 
-  const selectedRepo = manualRepo ?? autoRepo ?? (repos[0]?.path ?? "");
-  const chosenRepo = selectedRepo === "__custom__" ? repoPath : selectedRepo;
-  const review = kind === "review";
-  const spec = kind === "spec";
-  const grill = kind === "grill" || kind === "grill-docs";
-  const grillDocs = kind === "grill-docs";
-  const workingPath = grill ? (grillFolder ?? chosenRepo) : chosenRepo;
+  const review = mode === "review";
+  const workingPath = workspaceInput ?? autoRepo ?? (repos[0]?.path ?? "");
+  const trimmedPath = workingPath.trim();
+  const detectedMode = detection?.exists ? detection.mode : null;
+  const directDisabled = detectedMode === "multi-repo" || detectedMode === "folder";
+  const planDisabled = detectedMode === "folder";
+
+  // Auto-detect workspace mode (repo / multi-repo / folder) as the path changes.
+  useEffect(() => {
+    if (!trimmedPath) {
+      setDetection(null);
+      setDetectBusy(false);
+      return;
+    }
+    let cancelled = false;
+    setDetectBusy(true);
+    const timer = setTimeout(() => {
+      api.detectWorkspace(trimmedPath)
+        .then((res) => {
+          if (cancelled) return;
+          setDetection(res);
+          setDetectBusy(false);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setDetection(null);
+          setDetectBusy(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [trimmedPath]);
+
+  // Keep preset valid when workspace detection narrows available stages.
+  useEffect(() => {
+    if (review) return;
+    if (detectedMode === "folder" && preset !== "interview") setPreset("interview");
+    else if (detectedMode === "multi-repo" && preset === "direct") setPreset("plan");
+  }, [detectedMode, preset, review]);
+
   const formContext = repoContext(repos, workingPath);
   const shownFavorites = favoritesFor(favorites, formContext);
   const specFolders = useMemo(() => recentSpecFolders(tasks, specFolderUses), [tasks, specFolderUses]);
-  const folderPath = specFolder ?? specFolders[0] ?? "";
-  /** Recently used folders the field is not already on. */
-  const otherSpecFolders = specFolders.filter((folder) => folderKey(folder) !== folderKey(folderPath));
+  const otherSpecFolders = specFolders.filter((folder) => folderKey(folder) !== folderKey(workingPath));
   const formTargets = targets;
   const selectedTarget = formTargets.includes(target) ? target : formTargets[0] ?? "";
   const prUrlValid = isPrUrl(prUrl);
   const hasContent = review ? prUrlValid : !!prompt.trim();
+  const isRegistered = repos.some((r) => r.path === trimmedPath);
   // A code task whose prompt targets another registered repo: warn, never block.
   const mismatch = useMemo(
-    () => (review || spec || grill || selectedRepo === "__custom__" ? null : repoMismatch(prompt, selectedRepo, repos, tasks)),
-    [prompt, selectedRepo, repos, tasks, review, spec, grill],
+    () => (review || preset === "interview" || !isRegistered ? null : repoMismatch(prompt, trimmedPath, repos, tasks)),
+    [prompt, trimmedPath, repos, tasks, review, preset, isRegistered],
   );
 
   // A pasted PR/MR URL picks its repo when the registry recognizes the project.
@@ -1143,22 +1235,35 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
     setError(null);
     try {
       const input: NewTaskInput = {
-        ...(review ? { kind, pr_url: prUrl.trim(), title: `Review ${prLabel(prUrl.trim())}` } : spec || grill ? { kind } : {}),
+        ...(review
+          ? { kind: "review", pr_url: prUrl.trim(), title: `Review ${prLabel(prUrl.trim())}` }
+          : {
+              kind: "code",
+              workflow: { preset },
+              ...(detectedMode ? { workspace_mode: detectedMode } : {}),
+            }),
         prompt,
         ...(files.length ? { attachments: await toAttachmentInputs(files) } : {}),
         target: selectedTarget,
         model: selectedSettings.model.trim() || null,
         reasoning: selectedSettings.reasoning.trim() || null,
-        repo_path: spec ? folderPath.trim() : workingPath.trim(),
-        base_branch: review || spec || grill ? null : baseBranch.trim() || null,
+        repo_path: trimmedPath,
+        base_branch: review || preset !== "direct" ? null : baseBranch.trim() || null,
       };
       const task = await api.createTask(input);
-      if (spec) setSpecFolderUses(rememberSpecFolderUse(browserStorage(), folderPath));
+      if (!review && detectedMode === "multi-repo") {
+        setSpecFolderUses(rememberSpecFolderUse(browserStorage(), trimmedPath));
+      }
       clear();
       onDone();
       if (dispatch) {
         try {
-          await api.dispatchTask(task.id, { target: selectedTarget, use_worktree: !review && !spec && !grill, agent: agent || null, review: review || spec || grill ? null : reviewName || null });
+          await api.dispatchTask(task.id, {
+            target: selectedTarget,
+            use_worktree: !review && preset === "direct",
+            agent: agent || null,
+            review: review || preset !== "direct" ? null : reviewName || null,
+          });
           onDone();
         } catch (err) {
           setError(`Task created, but dispatch failed: ${errText(err)}`);
@@ -1171,9 +1276,29 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
     }
   };
 
+  const detectionBadge = detection
+    ? !detection.exists
+      ? { label: "Path not found", tone: "badge-warn" }
+      : detection.mode === "repo"
+      ? { label: "Git repo", tone: "badge-ready" }
+      : detection.mode === "multi-repo"
+      ? { label: `Multi-repo · ${detection.repo_count} ${detection.repo_count === 1 ? "repo" : "repos"}`, tone: "badge-review" }
+      : { label: "Folder", tone: "badge-mute" }
+    : null;
+
   return (
     <div className="panel-form">
-      <h2 className="panel-title">New task</h2>
+      <div className="new-task-head">
+        <h2 className="panel-title">New task</h2>
+        <button
+          type="button"
+          className={`btn btn-sm${review ? " btn-primary" : ""}`}
+          onClick={() => setMode(review ? "task" : "review")}
+          aria-pressed={review}
+        >
+          {review ? "Back to task" : "Review a PR/MR"}
+        </button>
+      </div>
       {prefilled ? (
         <p className="inline-ok" role="status">
           {prefilled === "review"
@@ -1181,53 +1306,63 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
             : "Prompt prefilled from your selection — edit it, then create or dispatch."}
         </p>
       ) : null}
-      <div className="seg" role="radiogroup" aria-label="Task type">
-        <button type="button" role="radio" aria-checked={!review && !spec && !grill} className={`seg-btn${review || spec || grill ? "" : " active"}`} onClick={() => setKind("code")}>Code change</button>
-        <button type="button" role="radio" aria-checked={review} className={`seg-btn${review ? " active" : ""}`} onClick={() => setKind("review")}>Review a PR/MR</button>
-        <button type="button" role="radio" aria-checked={spec} className={`seg-btn${spec ? " active" : ""}`} onClick={() => setKind("spec")}>Multi-repo</button>
-        <button type="button" role="radio" aria-checked={grill} className={`seg-btn${grill ? " active" : ""}`} onClick={() => { setKind("grill"); setGrillFolder(null); }}>Grill me</button>
-      </div>
-      {review ? (
+      {!review ? (
+        <div className="seg" role="radiogroup" aria-label="Workflow preset">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={preset === "direct"}
+            className={`seg-btn${preset === "direct" ? " active" : ""}`}
+            disabled={directDisabled}
+            title={directDisabled ? "Direct requires a single git repository" : "Create worktree and build straight through"}
+            onClick={() => setPreset("direct")}
+          >
+            Direct
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={preset === "plan"}
+            className={`seg-btn${preset === "plan" ? " active" : ""}`}
+            disabled={planDisabled}
+            title={planDisabled ? "Plan requires a git repository or multi-repo folder" : "Generate a plan for approval before building"}
+            onClick={() => setPreset("plan")}
+          >
+            Plan
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={preset === "interview"}
+            className={`seg-btn${preset === "interview" ? " active" : ""}`}
+            title="Interview in rounds, settle an Agreement, then choose the next step"
+            onClick={() => setPreset("interview")}
+          >
+            Interview
+          </button>
+        </div>
+      ) : null}
+      {!review ? (
+        <p className="muted form-hint">
+          {preset === "direct"
+            ? "Creates a worktree immediately and builds straight through."
+            : preset === "plan"
+            ? detectedMode === "multi-repo"
+              ? "Reads the sub-projects in place, writes a contract + sub-tasks plan, and dispatches child tasks on approval."
+              : "Reads the repo in place, proposes a Human + Agent plan, and creates a worktree on approval."
+            : "Runs a read-only interview in rounds, proposes an Agreement, and lets you finish, write docs, plan, or build."}
+        </p>
+      ) : (
         <>
           <label className="field">
             <span>PR/MR URL</span>
             <input ref={prUrlRef} value={prUrl} onChange={(e) => setPrUrl(e.target.value)} placeholder="https://gitlab.com/group/project/-/merge_requests/123" />
           </label>
           {prUrl.trim() && !prUrlValid ? <div className="inline-error">Paste a GitHub pull request or GitLab merge request URL.</div> : null}
-          {prUrlValid && repoMatch && !manualRepo ? <p className="inline-ok" role="status">Repo detected from URL: {repoMatch.name} ({repoMatch.via === "remote" ? "git remote" : "name"})</p> : null}
+          {prUrlValid && repoMatch && workspaceInput === null ? <p className="inline-ok" role="status">Repo detected from URL: {repoMatch.name} ({repoMatch.via === "remote" ? "git remote" : "name"})</p> : null}
           <p className="muted form-hint">The agent reviews with the fabien-reviewer skill on any configured harness and posts comments as drafts. Nothing is published until you approve the list in the inbox. No branch, no code changes.</p>
         </>
-      ) : null}
-      {grill ? (
-        <>
-          <label className="check-inline" htmlFor="grill-with-docs">
-            <input id="grill-with-docs" type="checkbox" checked={grillDocs} disabled={busy} onChange={(e) => setKind(e.target.checked ? "grill-docs" : "grill")} />
-            <span>With docs — write documentation during the interview</span>
-          </label>
-          <p className="muted form-hint">{grillDocs
-            ? "The agent interviews in rounds, then writes documentation. A git repo gets a worktree and a PR; a plain folder is edited in place with a report and no PR."
-            : "The agent interviews in rounds without changing files."}</p>
-        </>
-      ) : null}
-      {spec ? (
-        <>
-          <label className="field" htmlFor="spec-folder">
-            <span>Folder of sub-projects</span>
-            <input id="spec-folder" value={folderPath} onChange={(e) => setSpecFolder(e.target.value)} placeholder="/path/to/folder (one git repo per directory)" autoComplete="off" spellCheck={false} disabled={busy} />
-          </label>
-          {otherSpecFolders.length > 0 ? (
-            <div className="field">
-              <span>Recently used</span>
-              <div className="chip-row" role="group" aria-label="Recently used folders">
-                {otherSpecFolders.map((folder) => (
-                  <button key={folder} type="button" className="chip chip-path" title={folder} onClick={() => setSpecFolder(folder)}>{folder}</button>
-                ))}
-              </div>
-            </div>
-          ) : null}
-          <p className="muted form-hint">Step one: the agent reads the sub-projects and writes the contract between them, then proposes one task per sub-project. Approving the plan in the inbox creates and dispatches those tasks directly. No branch, no code changes. Name any system map or architecture doc in the prompt.</p>
-        </>
-      ) : null}
+      )}
       <PromptAttachments files={files} onChange={setFiles} disabled={busy}>
         <label className="field">
           <span>{review ? "Focus (optional)" : "Prompt"}</span>
@@ -1240,44 +1375,50 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
           />
         </label>
       </PromptAttachments>
-      {grill ? (
-        <label className="field" htmlFor="grill-workdir">
-          <span>Folder or git repo</span>
-          <input id="grill-workdir" list="grill-workdirs" value={workingPath} onChange={(e) => setGrillFolder(e.target.value)} placeholder="/path/to/folder-or-repo" autoComplete="off" spellCheck={false} aria-describedby="grill-workdir-help" disabled={busy} />
-          <datalist id="grill-workdirs">
-            {repos.map((r) => <option key={r.id} value={r.path}>{r.name}</option>)}
+      <div className="field-row">
+        <label className="field workspace-field" htmlFor="new-task-workspace">
+          <span className="workspace-label-row">
+            <span>Target workspace</span>
+            {detectBusy ? <span className="muted">Detecting…</span> : null}
+            {!detectBusy && detectionBadge ? (
+              <span className={`badge ${detectionBadge.tone}`} role="status" aria-live="polite">{detectionBadge.label}</span>
+            ) : null}
+          </span>
+          <input
+            id="new-task-workspace"
+            list="workspace-targets"
+            value={workingPath}
+            onChange={(e) => setWorkspaceInput(e.target.value)}
+            placeholder="/path/to/repo-or-folder"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            disabled={busy}
+          />
+          <datalist id="workspace-targets">
+            {repos.map((r) => <option key={r.id} value={r.path}>{r.name} — {r.path}</option>)}
           </datalist>
-          <small id="grill-workdir-help" className="muted form-hint">Any absolute folder works. Registered repositories are suggested.</small>
         </label>
-      ) : null}
-      {spec || grill ? null : <div className="field-row">
-        <label className="field">
-          <span>Repo</span>
-          <select value={selectedRepo} onChange={(e) => setManualRepo(e.target.value)}>
-            <option value="">{repos.length ? "choose a repo…" : "no repos yet (add in Settings)"}</option>
-            {repos.map((r) => (
-              <option key={r.id} value={r.path}>
-                {r.name} — {r.path}
-              </option>
-            ))}
-            <option value="__custom__">custom path…</option>
-          </select>
-        </label>
-        {selectedRepo === "__custom__" ? (
-          <label className="field">
-            <span>Repo path</span>
-            <input value={repoPath} onChange={(e) => setRepoPath(e.target.value)} placeholder="/path/to/repo" />
-          </label>
-        ) : null}
-        {review ? null : (
+        {review || preset !== "direct" ? null : (
           <label className="field">
             <span>Base branch (optional)</span>
             <input value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} placeholder="main" />
           </label>
         )}
-      </div>}
+      </div>
+      {!review && otherSpecFolders.length > 0 ? (
+        <div className="field">
+          <span>Recent multi-repo folders</span>
+          <div className="chip-row" role="group" aria-label="Recently used folders">
+            {otherSpecFolders.map((folder) => (
+              <button key={folder} type="button" className="chip chip-path" title={folder} onClick={() => setWorkspaceInput(folder)}>{folder}</button>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {mismatch ? (
-        <Callout tone="warn" role="status" actions={<button type="button" className="btn" onClick={() => setManualRepo(mismatch.path)}>Use {mismatch.name}</button>}>
+        <Callout tone="warn" role="status" actions={<button type="button" className="btn" onClick={() => setWorkspaceInput(mismatch.path)}>Use {mismatch.name}</button>}>
           <p>{mismatch.reason === "named"
             ? <>This prompt names <b>{mismatch.name}</b>, not the selected repo.</>
             : <>This prompt uses words from <b>{mismatch.name}</b> tasks ({mismatch.terms.slice(0, 4).join(", ")}), none from the selected repo.</>}</p>
@@ -1303,7 +1444,7 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
           {(agentOptions[selectedTarget] ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         </select></label>
       </div>
-      {review || spec || grill ? null : <div className="field-row">
+      {review || preset !== "direct" ? null : <div className="field-row">
         <label className="field"><span>Reviewer</span><select value={reviewName} onChange={(e) => setReviewName(e.target.value)}>
           <option value="">— none —</option>
           {reviewName && !reviewers.some((r) => r.name === reviewName) ? <option value={reviewName}>{reviewName} (unavailable)</option> : null}
@@ -1324,14 +1465,14 @@ function NewTaskForm({ tasks, repos, targets, quotas, agentOptions, catalog, mod
       })} />
       {error ? <Callout tone="danger" role="alert">{error}</Callout> : null}
       <div className="form-foot">
-        <button className="btn btn-primary" onClick={() => void submit(true)} disabled={busy || !hasContent || !selectedTarget || (!!agent && !(agentOptions[selectedTarget] ?? []).some((a) => a.id === agent)) || !(spec ? folderPath.trim() : selectedRepo === "__custom__" ? repoPath.trim() : selectedRepo)}>
+        <button type="button" className="btn btn-primary" onClick={() => void submit(true)} disabled={busy || !hasContent || !selectedTarget || (!!agent && !(agentOptions[selectedTarget] ?? []).some((a) => a.id === agent)) || !trimmedPath}>
           Create and dispatch
         </button>
-        <button className="btn" onClick={() => void submit(false)} disabled={busy || !hasContent || (spec && !folderPath.trim())}>
+        <button type="button" className="btn" onClick={() => void submit(false)} disabled={busy || !hasContent || !trimmedPath}>
           {busy ? <Spinner /> : null}
           {busy ? "Creating…" : "Create task"}
         </button>
-        <button className="btn" onClick={clear} disabled={busy}>
+        <button type="button" className="btn" onClick={clear} disabled={busy}>
           Clear
         </button>
       </div>

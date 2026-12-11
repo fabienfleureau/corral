@@ -6405,3 +6405,51 @@ dialog::backdrop {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* ---- ADR 0042: Unified composable task workflow ---- */
+.new-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.workspace-field {
+  flex: 1 1 280px;
+}
+
+.workspace-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.badge-stage {
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.badge-stage.stage-interview,
+.badge-stage.stage-planning {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.badge-stage.stage-agreement,
+.badge-stage.stage-awaiting_approval {
+  color: var(--warn-ink);
+  border-color: color-mix(in srgb, var(--warn-ink) 40%, transparent);
+}
+
+.badge-stage.stage-building {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.badge-stage.stage-done {
+  color: var(--ok-ink);
+  border-color: color-mix(in srgb, var(--ok-ink) 35%, transparent);
+}

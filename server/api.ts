@@ -42,8 +42,9 @@ import { addRepo, gitRemoteUrls, gitToplevel, importFingerprint, importPreview, 
 import { matchRepoForPull } from "./repo-match.ts";
 import { startSyncAllPrs, syncTaskPr, type PrDelivery } from "./pr.ts";
 import { cachedPulls, platformRateLimits, refreshPulls } from "./pulls.ts";
-import type { EpicLink, EpicTicket, Item, Repo, Task } from "./types.ts";
+import type { EpicLink, EpicTicket, Item, Repo, Task, TaskWorkflow, WorkflowPreset, WorkspaceMode } from "./types.ts";
 import { PR_URL_RE, taskLabel } from "./types.ts";
+import { buildChildSummary, detectWorkspace, normalizeChallengeDepth, readWorkflow, validatePresetForWorkspace } from "./workflow.ts";
 import { PlanConflictError, PlanDeliveryError, PlanError, approvePlan, isDirectory, listTaskPlanRevisions, requestPlanChanges, validatePlanReviewInput, validateSubtasks } from "./multi-repo.ts";
 import { DEFAULT_PRICES, USAGE_RANGES, UsageScanner, attachQuotaPredictions, buildReport, claudeQuota, codexQuota, defaultSources, GoQuotaCache, usageSince, type AgentQuota, type UsageRange } from "./usage.ts";
 import { DEFAULT_MAX_CONCURRENT_TASKS, epicCapMessage, epicConcurrency } from "./epic-cap.ts";
@@ -597,25 +598,50 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
   on("GET", "/api/progression", (_req, res) => json(res, 200, state.db.progression()));
 
   // ---- tasks ----
+  on("GET", "/api/workspace/detect", (_req, res, { url }) => {
+    const path = url.searchParams.get("path") ?? "";
+    json(res, 200, detectWorkspace(path, state.db));
+  });
+
   on("GET", "/api/tasks", async (_req, res, { url }) => {
     const status = url.searchParams.get("status") ?? undefined;
     const tasks = state.db.listTasks(status as never);
+    const allTasks = status ? state.db.listTasks() : tasks;
+    const childrenByParent = new Map<string, Task[]>();
+    for (const t of allTasks) {
+      if (!t.parent_task_id) continue;
+      const list = childrenByParent.get(t.parent_task_id) ?? [];
+      list.push(t);
+      childrenByParent.set(t.parent_task_id, list);
+    }
+    const openQuestionTaskIds = new Set(
+      state.db.listItems({ status: "open", kind: "question" })
+        .map((i) => i.task_id)
+        .filter((id): id is string => Boolean(id)),
+    );
     const facts = await taskSessionFacts(state, tasks);
     const attachments = state.db.attachmentCounts();
     json(res, 200, tasks.map((task) => {
       const fact = task.terminal_address ? facts.get(task.terminal_address) : undefined;
+      const children = childrenByParent.get(task.id);
       return {
         ...task,
         session_model: fact?.model ?? null,
         session_reasoning: fact?.reasoning ?? null,
         ...(fact?.todos?.length ? { session_todos: fact.todos } : {}),
+        ...(children?.length ? { child_summary: buildChildSummary(children, openQuestionTaskIds) } : {}),
         attachment_count: attachments.get(task.id) ?? 0,
       };
     }));
   });
 
   on("POST", "/api/tasks", (req, res, { body }) => {
-    const b = body as Partial<Task> & { attachments?: unknown };
+    const b = body as Partial<Task> & {
+      attachments?: unknown;
+      workflow?: Partial<TaskWorkflow>;
+      preset?: WorkflowPreset;
+      workspace_mode?: WorkspaceMode;
+    };
     const kind = b?.kind ?? "code";
     if (kind !== "code" && kind !== "review" && kind !== "spec" && kind !== "ops" && kind !== "grill" && kind !== "grill-docs") return json(res, 400, { error: "kind must be code, review, spec, ops, grill or grill-docs" });
     if (kind === "spec" || kind === "ops") {
@@ -630,6 +656,30 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     // Checked before anything is stored: a bad file must not leave a task behind.
     const attached = checkAttachments(b?.attachments);
     if (!attached.ok) return json(res, attached.status, { error: attached.error });
+    const repoPath = b.repo_path ?? "";
+    const detected = repoPath.trim() ? detectWorkspace(repoPath.trim(), state.db) : null;
+    const rawPreset = b.workflow?.preset ?? b.preset;
+    let workflow: TaskWorkflow | null = null;
+    let workspaceMode: WorkspaceMode | null = b.workspace_mode ?? null;
+    if (kind === "code") {
+      const preset: WorkflowPreset = rawPreset === "plan" || rawPreset === "interview" || rawPreset === "direct" ? rawPreset : "direct";
+      if (!workspaceMode && detected?.mode) workspaceMode = detected.mode;
+      if (workspaceMode && (rawPreset !== undefined || b.workspace_mode !== undefined)) {
+        const mismatch = validatePresetForWorkspace(preset, workspaceMode);
+        if (mismatch) return json(res, 400, { error: mismatch });
+      }
+      workflow = {
+        preset,
+        ...(b.workflow?.challenge_depth ? { challenge_depth: normalizeChallengeDepth(b.workflow.challenge_depth) } : {}),
+        ...(b.workflow?.docs_only !== undefined ? { docs_only: Boolean(b.workflow.docs_only) } : {}),
+      };
+    } else if (kind === "spec") {
+      workspaceMode = workspaceMode ?? "multi-repo";
+      workflow = { preset: "plan" };
+    } else if (kind === "grill" || kind === "grill-docs") {
+      workspaceMode = workspaceMode ?? detected?.mode ?? "folder";
+      workflow = { preset: "interview", docs_only: kind === "grill-docs" };
+    }
     const now = Date.now();
     const task: Task = {
       id: randomUUID(),
@@ -637,7 +687,7 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       title: b.title?.trim() || (kind === "review" ? `Review ${prUrl}` : ""),
       prompt: b.prompt ?? "",
       kind,
-      repo_path: b.repo_path ?? "",
+      repo_path: repoPath,
       target: b.target ?? "",
       target_state: "suggested",
       model: b.model?.trim() || null,
@@ -651,6 +701,9 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
       jira_parent_key: b.jira_parent_key ?? null,
       pr_url: kind === "review" ? prUrl : null,
       pr_meta: null,
+      stage: workflow ? "draft" : null,
+      workspace_mode: workspaceMode,
+      workflow_json: workflow ? JSON.stringify(workflow) : null,
       status: "open",
       terminal_address: null,
       exit_code: null,
