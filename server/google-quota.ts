@@ -21,12 +21,23 @@ const USER_STATUS_PATH = `${SERVICE_PREFIX}/GetUserStatus`;
 
 // Minimal PTY runner: `agy` needs a TTY to boot its local server, and macOS
 // `/usr/bin/script` fails with ENOTTY when spawned from a daemon without one.
+// It stops `agy` on SIGTERM, since `agy` runs in its own session and may ignore
+// the PTY closing, and when Corral disappears: a crash runs no cleanup. The
+// grace period stays under the 500 ms after which `startAgy` kills this helper.
 const PTY_HELPER = [
-  "import os, pty, select, sys",
+  "import os, pty, select, signal, sys, time",
+  "parent = os.getppid()",
   "pid, fd = pty.fork()",
   "if pid == 0:",
   "  os.execvp(sys.argv[1], sys.argv[1:])",
+  "def stop(*_):",
+  "  os.kill(pid, signal.SIGTERM)",
+  "  time.sleep(0.3)",
+  "  if os.waitpid(pid, os.WNOHANG)[0] == 0: os.kill(pid, signal.SIGKILL)",
+  "  os._exit(0)",
+  "signal.signal(signal.SIGTERM, stop)",
   "while True:",
+  "  if os.getppid() != parent: stop()",
   "  r, _, _ = select.select([fd], [], [], 0.5)",
   "  if r:",
   "    try:",
@@ -346,6 +357,14 @@ export function resolveAgy(): string | null {
   return resolveExecutable("agy", [join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]);
 }
 
+const runningAgy = new Set<() => void>();
+
+/** Stop every temporary `agy`. For shutdown: `process.exit()` skips the
+ *  `finally` that normally stops the probe's process. */
+export function stopTemporaryAgy(): void {
+  for (const stop of [...runningAgy]) stop();
+}
+
 /** Start `agy` inside a temporary PTY with an explicit `--csrf_token` so it
  *  boots its embedded language server without an interactive terminal.
  *  `AGY_CLI_DISABLE_AUTO_UPDATE=true` prevents background auto-updates during
@@ -363,6 +382,7 @@ export function startAgy(executable: string, csrfToken = randomUUID()): SpawnedA
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    runningAgy.delete(stop);
     const pid = child.pid;
     if (!pid) return;
     try {
@@ -383,6 +403,7 @@ export function startAgy(executable: string, csrfToken = randomUUID()): SpawnedA
     }, 500);
     killer.unref();
   };
+  runningAgy.add(stop);
 
   return { pid: child.pid, csrfToken, stop };
 }

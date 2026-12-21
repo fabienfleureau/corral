@@ -3,7 +3,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   GoogleQuotaCache,
   emptyGoogleQuota,
@@ -300,3 +304,56 @@ test("GoogleQuotaCache shares the probe and retries after a short failure pause"
   await broken.get();
   assert.equal(failures, 2);
 });
+
+// Stands in for agy: records its pid, then ignores the hangup a closing PTY sends.
+function fakeAgy(dir: string): { executable: string; pidFile: string } {
+  const executable = join(dir, "agy");
+  const pidFile = join(dir, "pid");
+  writeFileSync(executable, `#!/bin/sh\ntrap '' HUP\necho $$ > "${pidFile}"\nwhile :; do sleep 0.1; done\n`);
+  chmodSync(executable, 0o755);
+  return { executable, pidFile };
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function until(check: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!check()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+const readPid = (file: string) => (existsSync(file) ? Number(readFileSync(file, "utf8")) : 0);
+
+for (const mode of ["SIGKILL", "shutdown"] as const) {
+  test(`temporary agy does not outlive Corral after ${mode}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "corral-agy-"));
+    const { executable, pidFile } = fakeAgy(dir);
+    const moduleUrl = new URL("../google-quota.ts", import.meta.url).href;
+    const script = `
+      import { startAgy, stopTemporaryAgy } from ${JSON.stringify(moduleUrl)};
+      startAgy(${JSON.stringify(executable)});
+      process.on("SIGTERM", () => { stopTemporaryAgy(); process.exit(0); });
+      setInterval(() => {}, 1000);
+    `;
+    const corral = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "ignore" });
+    let pid = 0;
+    try {
+      await until(() => (pid = readPid(pidFile)) > 0, "agy to start");
+      corral.kill(mode === "SIGKILL" ? "SIGKILL" : "SIGTERM");
+      await until(() => !alive(pid), "agy to stop");
+    } finally {
+      corral.kill("SIGKILL");
+      if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
