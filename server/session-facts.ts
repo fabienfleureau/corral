@@ -100,7 +100,7 @@ export class SessionFacts {
     this.backend = backend;
     this.concurrency = Math.max(1, opts.concurrency ?? 8);
     this.timeoutMs = opts.timeoutMs ?? 3_000;
-    this.requestBudgetMs = opts.requestBudgetMs ?? 3_000;
+    this.requestBudgetMs = opts.requestBudgetMs ?? 300;
     this.retryMs = opts.retryMs ?? 30_000;
   }
 

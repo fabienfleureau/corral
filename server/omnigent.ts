@@ -104,6 +104,26 @@ async function localAntigravityModels(): Promise<WorkerModel[]> {
   }
 }
 
+/** CLI catalogs take seconds to print and rarely change. */
+const CLI_MODELS_TTL_MS = 5 * 60_000;
+
+/** Shares one run between callers and keeps its answer. An empty answer (CLI
+ *  missing, timed out) is not kept, so the next call tries again. */
+export function cachedModels(load: () => Promise<WorkerModel[]>, ttlMs = CLI_MODELS_TTL_MS): () => Promise<WorkerModel[]> {
+  let cached: { models: Promise<WorkerModel[]>; at: number } | null = null;
+  return () => {
+    if (cached && Date.now() - cached.at < ttlMs) return cached.models;
+    const entry = { models: load(), at: Date.now() };
+    cached = entry;
+    const drop = () => { if (cached === entry) cached = null; };
+    entry.models.then((models) => { if (!models.length) drop(); }, drop);
+    return entry.models;
+  };
+}
+
+const openCodeModels = cachedModels(localOpenCodeModels);
+const antigravityModels = cachedModels(localAntigravityModels);
+
 /** "claude-native-ui" | "claude-sdk" | "claude-native" -> "claude"; "acp:junie" -> "junie" */
 export function harnessOf(agentHarness: string): string {
   return agentHarness
@@ -479,8 +499,8 @@ export class OmnigentBackend implements WorkerBackend {
           }));
         } catch { /* Fall back below when the catalog is unavailable. */ }
       }
-      if (harness === "opencode" && !models.length) models = await localOpenCodeModels();
-      if (harness === "antigravity" && !models.length) models = await localAntigravityModels();
+      if (harness === "opencode" && !models.length) models = await openCodeModels();
+      if (harness === "antigravity" && !models.length) models = await antigravityModels();
       return { harness, agents: groupAgents, ...(models.length ? { models } : {}) };
     }));
   }

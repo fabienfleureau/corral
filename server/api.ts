@@ -1535,8 +1535,10 @@ export function createHttpServer(state: AppState): ReturnType<typeof createServe
     let sessions: Awaited<ReturnType<WorkerBackend["list"]>> | null = null;
     try {
       sessions = await withDeadline(state.backend.list({ includeFinished: stateFilter === "all" }), BACKEND_LIST_MS, null);
-    } catch {
-      /* backend unreachable: answered below */
+      if (sessions === null) console.error(`corral: session list timed out after ${BACKEND_LIST_MS}ms`);
+    } catch (err) {
+      // Both cases answer the same 504 below: only the log tells them apart.
+      console.error("corral: session list failed", err);
     }
     if (sessions === null) {
       // An empty list would read as "no sessions yet" and hide the failure.

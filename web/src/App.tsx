@@ -154,23 +154,21 @@ export function App() {
   // Sidebar open counts.
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.listItems({ status: "open" }), api.listTasks("open"), api.listSessions(), api.listPulls(), api.listErrors()])
-      .then(([items, tasks, sessions, pullsRes, syncErrors]) => {
-        if (!cancelled) {
-          setErrors(syncErrors);
-          setOpenItems(items);
-          setCounts({
-            errors: syncErrors.length,
-            inbox: 0,
-            tasks: tasks.length,
-            pulls: pullsRes.pulls.filter((p) => p.awaitingMe && p.color !== "green").length,
-            sessions: sessions.filter((s) => s.state === "live").length,
-          });
-        }
-      })
-      .catch(() => {
+    // Each count stands alone: a slow or failing source keeps its last value
+    // and does not hold the others back.
+    const load = <T,>(request: Promise<T>, apply: (value: T) => void) =>
+      void request.then((value) => { if (!cancelled) apply(value); }).catch(() => {
         /* 401 surfaces globally; other errors are non-fatal for counts */
       });
+    const count = (patch: Partial<Counts>) => setCounts((prev) => ({ ...prev, ...patch }));
+    load(api.listItems({ status: "open" }), setOpenItems);
+    load(api.listTasks("open"), (tasks) => count({ tasks: tasks.length }));
+    load(api.listSessions(), (sessions) => count({ sessions: sessions.filter((s) => s.state === "live").length }));
+    load(api.listPulls(), ({ pulls }) => count({ pulls: pulls.filter((p) => p.awaitingMe && p.color !== "green").length }));
+    load(api.listErrors(), (syncErrors) => {
+      setErrors(syncErrors);
+      count({ errors: syncErrors.length });
+    });
     return () => {
       cancelled = true;
     };

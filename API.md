@@ -9,7 +9,7 @@ Live updates: `GET /api/events` (SSE). Events: `event: item.created|item.updated
 with the entity JSON as `data`. Use `item.created` for desktop notifications.
 
 Page-load endpoints never wait on a third party indefinitely: per-session lookups give up
-after 3s (`/api/tasks`), the session list after 4s, the harness registry after 6s, and the
+after 300ms (`/api/tasks`, the rest fills in the background), the session list after 4s, the harness registry after 6s, and the
 OpenCode Go quota after 2.5s and Google quota (Antigravity) after 10s. The response then carries last-known data or a note, so a
 stalled dependency degrades the page instead of hanging it.
 

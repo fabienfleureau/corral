@@ -352,20 +352,18 @@ export function InboxPage({ active, eventVersion, refresh, onSeen }: { active: b
     if (!active) return;
     let cancelled = false;
     setLoading(true);
-    Promise.all([
-      api.listItems(),
-      api.listTasks(),
-      api.listRepos().catch(() => [] as Repo[]),
-      api.listSessions().catch(() => [] as SessionInfo[]),
-      api.listTerminals().catch(() => [] as TrackedTerminal[]),
-    ])
-      .then(([itemList, taskList, repoList, sessionList, terminalList]) => {
+    // Decorations: a slow agent backend must not hold the queue back.
+    const fill = <T,>(load: Promise<T[]>, set: (rows: T[]) => void) =>
+      void load.catch(() => [] as T[]).then((rows) => { if (!cancelled) set(rows); });
+    fill<Repo>(api.listRepos(), setRepos);
+    fill<SessionInfo>(api.listSessions(), setSessions);
+    fill<TrackedTerminal>(api.listTerminals(), setTerminals);
+    // Items wait for tasks: the reply form of an item depends on its task.
+    Promise.all([api.listItems(), api.listTasks()])
+      .then(([itemList, taskList]) => {
         if (cancelled) return;
         setAllItems(itemList);
         setTasks(taskList);
-        setRepos(repoList);
-        setSessions(sessionList);
-        setTerminals(terminalList);
         setError(null);
         setSelected((prev) => selectedInboxItem(prev, itemList, statusFilter));
       })
