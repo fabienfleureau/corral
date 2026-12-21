@@ -144,7 +144,7 @@ export function App() {
         sendDesktopNotification(item.title, item.summary || item.body.slice(0, 120));
       }
       bumpSoon();
-    });
+    }, bumpSoon);
     return () => {
       if (timer) clearTimeout(timer);
       close();

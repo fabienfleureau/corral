@@ -51,6 +51,8 @@ export function setCacheStateHandler(handler: CacheStateHandler | null): void {
 // gateway error, server still starting) into a slightly slower page instead of
 // an error the human has to re-trigger by hand.
 const RETRY_DELAY_MS = 250;
+/** Wait before replacing an event stream the browser gave up on. */
+const SSE_REOPEN_MS = 3_000;
 const RETRYABLE_STATUS = new Set([502, 503, 504]);
 
 function delay(ms: number): Promise<void> {
@@ -526,9 +528,11 @@ export type ServerEvent =
   | { type: "benchmark.updated" };
 
 /** Subscribe to /api/events. Returns an unsubscribe function. */
-export function subscribeEvents(onEvent: (event: ServerEvent) => void): () => void {
-  const source = new EventSource("/api/events");
-
+export function subscribeEvents(
+  onEvent: (event: ServerEvent) => void,
+  onReconnect?: () => void,
+  reopenMs = SSE_REOPEN_MS,
+): () => void {
   const parse = (ev: Event): unknown => {
     try {
       return JSON.parse((ev as MessageEvent<string>).data);
@@ -562,24 +566,42 @@ export function subscribeEvents(onEvent: (event: ServerEvent) => void): () => vo
   };
   const onBenchmarkUpdated = () => onEvent({ type: "benchmark.updated" });
 
-  source.addEventListener("item.created", onItemCreated);
-  source.addEventListener("pulls.updated", onPullsUpdated);
-  source.addEventListener("session.updated", onSessionUpdated);
-  source.addEventListener("benchmark.updated", onBenchmarkUpdated);
-  source.addEventListener("item.updated", onItemUpdated);
-  source.addEventListener("task.updated", onTaskUpdated);
-  source.addEventListener("epic.updated", onEpicUpdated);
-  source.addEventListener("epic.deleted", onEpicDeleted);
+  let source: EventSource;
+  let reopen: ReturnType<typeof setTimeout> | null = null;
+  // Events sent while the stream was down are lost, so its return has to
+  // refresh the page. This also clears the "unreachable" banner.
+  let lost = false;
+  const connect = () => {
+    const current = new EventSource("/api/events");
+    source = current;
+    current.addEventListener("item.created", onItemCreated);
+    current.addEventListener("pulls.updated", onPullsUpdated);
+    current.addEventListener("session.updated", onSessionUpdated);
+    current.addEventListener("benchmark.updated", onBenchmarkUpdated);
+    current.addEventListener("item.updated", onItemUpdated);
+    current.addEventListener("task.updated", onTaskUpdated);
+    current.addEventListener("epic.updated", onEpicUpdated);
+    current.addEventListener("epic.deleted", onEpicDeleted);
+    current.addEventListener("open", () => {
+      if (!lost) return;
+      lost = false;
+      onReconnect?.();
+    });
+    current.addEventListener("error", () => {
+      lost = true;
+      // The browser retries a dropped stream, but gives up on an HTTP error.
+      if (current.readyState === EventSource.CLOSED && !reopen) {
+        reopen = setTimeout(() => {
+          reopen = null;
+          connect();
+        }, reopenMs);
+      }
+    });
+  };
+  connect();
 
   return () => {
-    source.removeEventListener("item.created", onItemCreated);
-    source.removeEventListener("item.updated", onItemUpdated);
-    source.removeEventListener("task.updated", onTaskUpdated);
-    source.removeEventListener("epic.updated", onEpicUpdated);
-    source.removeEventListener("epic.deleted", onEpicDeleted);
-    source.removeEventListener("pulls.updated", onPullsUpdated);
-    source.removeEventListener("session.updated", onSessionUpdated);
-    source.removeEventListener("benchmark.updated", onBenchmarkUpdated);
+    if (reopen) clearTimeout(reopen);
     source.close();
   };
 }
