@@ -52,8 +52,16 @@ test("a user entry wins per model key and leaves shipped keys alone", () => {
 
 test("the shipped catalog is valid and keyed by model ids harnesses report", () => {
   assert.deepEqual(parseCatalog(SHIPPED_CATALOG), SHIPPED_CATALOG);
-  for (const id of ["opus", "sonnet", "haiku", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "opencode-go/deepseek-v4.1-flash", "opencode-go/beam-free", "opencode-go/claude-haiku-5-5"]) {
+  for (const id of ["opus", "sonnet", "haiku", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "opencode-go/deepseek-v4.1-flash", "opencode-go/beam-free", "opencode-go/claude-haiku-5-5"]) {
     assert.ok(SHIPPED_CATALOG[id], `missing shipped facts for ${id}`);
+  }
+  for (const id of ["gpt-6.3-astra", "gpt-6.2-sol"]) {
+    const facts = factsFor(id, SHIPPED_CATALOG);
+    assert.ok(facts, `factsFor(${id}) should resolve`);
+    assert.equal(facts.retention, "none");
+    assert.equal(facts.asOf, "2026-12-15");
+    assert.equal(facts.efforts, undefined);
+    assert.equal(facts.bench, undefined);
   }
   assert.equal(SHIPPED_CATALOG["opencode-go/beam-free"].retention, "30d");
   assert.equal(SHIPPED_CATALOG.opus.retention, "none");

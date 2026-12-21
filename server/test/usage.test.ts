@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CODEX_UNIFIED_QUOTA_NOTE,
   DEFAULT_PRICES,
   GoQuotaCache,
   UsageScanner,
@@ -98,9 +99,41 @@ test("shared Tencent price estimates Hy4 at list price", () => {
 });
 
 test("shared OpenAI prices include discounted cached input", () => {
-  for (const [model, expected] of [["gpt-6.1-terra", 6.05], ["gpt-6.1-sol", 12.1], ["gpt-6.2-sol", 12.1], ["gpt-6-luna", 0.61]] as const) {
+  for (const [model, expected] of [["gpt-6.1-terra", 6.05], ["gpt-6.1-sol", 12.1], ["gpt-6.2-sol", 12.1], ["gpt-6.3-astra", 48.4], ["gpt-6-luna", 0.61]] as const) {
     assert.equal(recordCost(rec({ model, agent: "codex", input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000 }), DEFAULT_PRICES), expected);
   }
+  assert.deepEqual(priceFor("gpt-6.3-astra", DEFAULT_PRICES), { input: 8, output: 40, cacheRead: 0.4 });
+});
+
+test("codexQuota notes unified ChatGPT/Codex allowance while preserving stale and no-log states", () => {
+  const now = Date.parse("2026-12-15T12:00:00Z");
+  const empty = codexQuota(null, now);
+  assert.equal(empty.windows.length, 0);
+  assert.equal(empty.stale, true);
+  assert.equal(empty.note, "No Codex session with rate limits yet.");
+
+  const noWindows = codexQuota({ ts: now, plan: "Plus", primary: null, secondary: null }, now);
+  assert.equal(noWindows.windows.length, 0);
+  assert.equal(noWindows.stale, true);
+  assert.equal(noWindows.note, "No Codex session with rate limits yet.");
+
+  const fresh = codexQuota({
+    ts: now,
+    plan: "Plus",
+    primary: { used_percent: 25, window_minutes: 300, resets_at: now + 3_600_000 },
+    secondary: null,
+  }, now);
+  assert.equal(fresh.stale, false);
+  assert.equal(fresh.note, CODEX_UNIFIED_QUOTA_NOTE);
+
+  const stale = codexQuota({
+    ts: now - 7_200_000,
+    plan: "Plus",
+    primary: { used_percent: 25, window_minutes: 300, resets_at: now - 1_000 },
+    secondary: null,
+  }, now);
+  assert.equal(stale.stale, true);
+  assert.equal(stale.note, CODEX_UNIFIED_QUOTA_NOTE);
 });
 
 test("parseCodexLines: deltas of running totals, cached is a subset of input", () => {
