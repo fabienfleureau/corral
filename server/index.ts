@@ -12,7 +12,7 @@ import { createHttpServer, SKILLS_ANALYSIS_TIMEOUT_MS, type AppState } from "./a
 import { SessionFacts } from "./session-facts.ts";
 import type { ServerResponse } from "node:http";
 import { DEFAULT_PRICES, UsageScanner, claudeQuota, codexQuota, defaultSources, GoQuotaCache } from "./usage.ts";
-import { GoogleQuotaCache } from "./google-quota.ts";
+import { GoogleQuotaCache, stopTemporaryAgy } from "./google-quota.ts";
 import { KpiMonitor } from "./kpi.ts";
 import { EpicAgentRunner } from "./epic-agent.ts";
 import { AnalysisAgent } from "./analysis-agent.ts";
@@ -140,6 +140,7 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {
     console.log("\ncorral: shutting down");
     subscription.stop();
+    stopTemporaryAgy();
     server.close();
     db.close();
     process.exit(0);
