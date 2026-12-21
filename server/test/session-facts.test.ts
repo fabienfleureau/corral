@@ -324,3 +324,24 @@ test("the tasks endpoint enriches from memory on the second load", async () => {
     db.close();
   }
 });
+
+test("the default budget keeps a slow queue from holding the page", async () => {
+  // Most of an old queue points at sessions the backend no longer has. They are
+  // read again on every retry window, so this is a recurring load, not a cold one.
+  const counts = fakeBackend(async (address) => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    return address === "live" ? { ...live, model: "opus-5-5", reasoning: null } : null;
+  });
+  const facts = new SessionFacts(counts.backend, { retryMs: 1 });
+  const tasks = [dispatched("live"), ...Array.from({ length: 400 }, (_v, i) => done(`gone${i}`))];
+  await facts.prime(tasks);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const before = counts.reads();
+  const started = Date.now();
+  const out = await facts.forTasks(tasks);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 1000, `the page waited ${elapsed}ms for gone sessions`);
+  assert.equal(out.get("live")?.model, "opus-5-5", "the last known facts are served meanwhile");
+  assert.ok(counts.reads() > before, "the expired misses are read again in the background");
+});

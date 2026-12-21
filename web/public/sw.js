@@ -94,10 +94,12 @@ function staleCopy(hit) {
 /** Network-first with a bounded wait; fall back to cache (and optionally the
  *  shell). Returns a network error — never a made-up 503 — when nothing is
  *  cached and the network is really down. */
-async function networkFirst(request, { timeoutMs, shell }) {
+async function networkFirst(event, { timeoutMs, shell }) {
+  const request = event.request;
   try {
     const response = await fetchTimed(request, timeoutMs);
-    await cachePut(request, response);
+    // The page must not wait for a multi-megabyte answer to reach the disk.
+    event.waitUntil(cachePut(request, response));
     return response;
   } catch {
     const hit = await caches.match(request);
@@ -158,11 +160,11 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname === "/api/events") return; // SSE stream: never cache
 
   if (url.pathname.startsWith("/api/")) {
-    event.respondWith(networkFirst(request, { timeoutMs: API_TIMEOUT_MS, shell: false }));
+    event.respondWith(networkFirst(event, { timeoutMs: API_TIMEOUT_MS, shell: false }));
     return;
   }
   if (request.mode === "navigate") {
-    event.respondWith(networkFirst(request, { timeoutMs: NAV_TIMEOUT_MS, shell: true }));
+    event.respondWith(networkFirst(event, { timeoutMs: NAV_TIMEOUT_MS, shell: true }));
     return;
   }
   event.respondWith(cacheFirst(request));
