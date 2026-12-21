@@ -51,10 +51,11 @@ omnigent runs the agents, and the human keeps dispatch, answers and merges.
    `holdout_status !== "fail"` and `composite_score >= pass_score_threshold`.
    The threshold is set per suite and defaults to 75/100, an average of 4/5.
    - Quality metrics exclude `quota_limited` attempts. They also exclude
-     attempts that say nothing about the candidate: cancelled, unfinished, setup
-     failures, and attempts left unscored because no judge returned a score.
-     Exclusions are counted on the row. Timeouts and blocked attempts count as
-     failures.
+     attempts that say nothing about the candidate: cancelled or unfinished ones,
+     those that failed before the candidate session started (setup included), and
+     completed ones with no judge score and no failed check or holdout. Every
+     other attempt that does not pass counts as a failure, timeouts and blocked
+     attempts included. The row shows how many were excluded.
    - For one candidate and task, with `n` eligible attempts and `c` passes:
 
      | Metric | Value | Meaning |
