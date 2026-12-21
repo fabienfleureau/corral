@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { createRequire } from "node:module";
+import { CODEX_UNIFIED_QUOTA_NOTE, codexQuota } from "../usage.ts";
 
 const bundle = await build({
   stdin: {
@@ -177,4 +178,30 @@ test("QuotaCard renders prediction badges, projected bars, and forecast copy", (
   assert.doesNotMatch(safeHtml, /badge-urgent|badge-warn/);
   assert.match(safeHtml, /usage-bar-projected-safe/);
   assert.match(safeHtml, /On track · ~45% by reset/);
+});
+
+test("QuotaCard renders Codex unified quota note while preserving stale and no-log messages", () => {
+  const now = Date.now();
+  const unescapeHtml = (html: string) => html.replace(/&#x27;/g, "'");
+  const freshHtml = unescapeHtml(renderQuotaCard(codexQuota({
+    ts: now,
+    plan: "Plus",
+    primary: { used_percent: 30, window_minutes: 300, resets_at: now + 3_600_000 },
+    secondary: null,
+  }, now)));
+  assert.ok(freshHtml.includes(CODEX_UNIFIED_QUOTA_NOTE));
+  assert.doesNotMatch(freshHtml, /badge-wait">stale</);
+
+  const staleHtml = unescapeHtml(renderQuotaCard(codexQuota({
+    ts: now - 7_200_000,
+    plan: "Plus",
+    primary: { used_percent: 30, window_minutes: 300, resets_at: now - 1_000 },
+    secondary: null,
+  }, now)));
+  assert.match(staleHtml, /badge-wait">stale</);
+  assert.ok(staleHtml.includes(CODEX_UNIFIED_QUOTA_NOTE));
+
+  const emptyHtml = unescapeHtml(renderQuotaCard(codexQuota(null, now)));
+  assert.ok(emptyHtml.includes("No Codex session with rate limits yet."));
+  assert.ok(!emptyHtml.includes(CODEX_UNIFIED_QUOTA_NOTE));
 });

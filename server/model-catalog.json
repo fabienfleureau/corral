@@ -33,6 +33,16 @@
     "asOf": "2026-11-11",
     "source": "Artificial Analysis Intelligence Index v5.0.1 (measured at high effort). Retention: none under the ZDR agreement on the professional subscription (user statement, not measured)."
   },
+  "gpt-6.3-astra": {
+    "retention": "none",
+    "asOf": "2026-12-15",
+    "source": "OpenAI GPT-6.3 Astra release (https://developers.openai.com/api/docs/pricing); Artificial Analysis and benchmark scores not yet verified. Retention: none under the ZDR agreement on the professional subscription (user statement, not measured)."
+  },
+  "gpt-6.2-sol": {
+    "retention": "none",
+    "asOf": "2026-12-15",
+    "source": "OpenAI API pricing (https://developers.openai.com/api/docs/pricing); Artificial Analysis and benchmark scores not yet verified. Retention: none under the ZDR agreement on the professional subscription (user statement, not measured)."
+  },
   "gpt-6.1-sol": {
     "retention": "none",
     "efforts": {
