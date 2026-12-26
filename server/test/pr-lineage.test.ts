@@ -108,7 +108,7 @@ function makePr(over: Partial<PrInfo> = {}): PrInfo {
 
 function initGitRepo(dir: string): string {
   const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
-  git("init");
+  git("init", "-b", "main");
   git("config", "user.email", "test@example.com");
   git("config", "user.name", "Test");
   writeFileSync(join(dir, "README.md"), "init\n");
