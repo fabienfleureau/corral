@@ -1,3 +1,5 @@
+import { normalizeModelFamily } from "./pr-lineage.ts";
+
 /** Named reviews a code task runs on its diff before opening the PR/MR. A
  *  reviewer is either a shell command the agent runs, or a delegate: a
  *  sub-agent on another harness that the agent hands the review to, so the
@@ -43,6 +45,22 @@ export function delegateConflict(reviewer: Reviewer, target: string, agent: stri
   if (target !== "claude") return `reviewer ${reviewer.name} delegates the review, which needs the claude harness (got ${target})`;
   if (agent) return `reviewer ${reviewer.name} delegates the review, which cannot run on an explicit agent`;
   return null;
+}
+
+/**
+ * Observe-only warning when a delegated pre-PR reviewer shares the same model
+ * family as the task builder. Non-blocking: never prevents dispatch.
+ */
+export function delegateFamilyWarning(
+  reviewer: Reviewer,
+  builderTarget: string,
+  builderModel?: string | null,
+): string | null {
+  if (!isDelegateReviewer(reviewer)) return null;
+  const builderFamily = normalizeModelFamily(builderModel, builderTarget);
+  const reviewerFamily = normalizeModelFamily(null, reviewer.delegate);
+  if (!builderFamily || !reviewerFamily || builderFamily !== reviewerFamily) return null;
+  return `reviewer ${reviewer.name} delegates to ${reviewer.delegate} (${reviewerFamily}), which shares the builder model family (${builderFamily})`;
 }
 
 export function parseReviewers(value: unknown): Reviewer[] {

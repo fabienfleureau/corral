@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { delegateAgentName, delegateConflict, isDelegateReviewer, parseReviewers } from "../reviewers.ts";
+import { delegateAgentName, delegateConflict, delegateFamilyWarning, isDelegateReviewer, parseReviewers } from "../reviewers.ts";
 
 test("reviewers parse, trim and reject malformed input", () => {
   assert.deepEqual(
@@ -55,4 +55,21 @@ test("a delegate reviewer needs the claude harness and no explicit agent", () =>
   assert.match(delegateConflict(delegate, "claude", "agent-1") ?? "", /explicit agent/);
   // A command reviewer has no such limits.
   assert.equal(delegateConflict({ name: "cubic", command: "cubic" }, "codex", "agent-1"), null);
+});
+
+test("delegateFamilyWarning flags same-family delegate reviewers without blocking", () => {
+  const claudeDelegate = { name: "ocr-claude", delegate: "claude" } as const;
+  const codexDelegate = { name: "ocr-codex", delegate: "codex" } as const;
+  const cmdReviewer = { name: "cubic", command: "cubic" } as const;
+
+  assert.match(
+    delegateFamilyWarning(claudeDelegate, "claude", "claude-sonnet-4-5") ?? "",
+    /shares the builder model family \(claude\)/,
+  );
+  assert.match(
+    delegateFamilyWarning(codexDelegate, "opencode", "openai/gpt-5") ?? "",
+    /shares the builder model family \(openai\)/,
+  );
+  assert.equal(delegateFamilyWarning(codexDelegate, "claude", "claude-sonnet-4-5"), null);
+  assert.equal(delegateFamilyWarning(cmdReviewer, "claude", "claude-sonnet-4-5"), null);
 });

@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Db } from "../db.ts";
 import {
+  agreementScopeWarnings,
   checkDoneReportClaims,
   claimWarnings,
   claimsInReport,
@@ -153,4 +154,34 @@ test("prItemBody lists each claim mismatch once, above the PR link", () => {
   assert.match(body, /> \*\*claim vs evidence\*\* — the report says tests pass, but 1 check fails/);
   assert.ok(body.indexOf("claim vs evidence") < body.indexOf("PR: https://"));
   assert.equal(prItemBody(pr(), null, null, []).includes("Claim vs evidence"), false);
+});
+
+test("agreementScopeWarnings flags concrete path/glob/structural violations without false positives on prose", () => {
+  // Concrete path, dir prefix, and glob contradictions.
+  const warnings = agreementScopeWarnings(
+    "- Do not modify `server/db.ts`\n- Leave web/ untouched\n- Avoid server/auth/** changes",
+    ["server/db.ts", "web/src/App.tsx", "server/auth/login.ts", "server/pr.ts"],
+  );
+  assert.equal(warnings.length, 3);
+  assert.ok(warnings.some((w) => w.includes("server/db.ts")));
+  assert.ok(warnings.some((w) => w.includes("web/") && w.includes("web/src/App.tsx")));
+  assert.ok(warnings.some((w) => w.includes("server/auth/**") && w.includes("server/auth/login.ts")));
+
+  // Structural exclusions.
+  const structural = agreementScopeWarnings(
+    "No database migrations, no new dependencies, and no UI changes.",
+    ["server/db/migrations/004.sql", "package.json", "web/src/styles.css"],
+  );
+  assert.equal(structural.length, 3);
+
+  // Free-form prose with slash pairs and URLs produces zero false positives.
+  assert.deepEqual(
+    agreementScopeWarnings(
+      "UI/UX improvements, PR/MR polish, CI/CD tweaks, and/or future work (see https://example.com/docs/spec).",
+      ["server/pr.ts", "web/src/App.tsx"],
+    ),
+    [],
+  );
+  assert.deepEqual(agreementScopeWarnings("", ["server/pr.ts"]), []);
+  assert.deepEqual(agreementScopeWarnings("No migrations", null), []);
 });

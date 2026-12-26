@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Db } from "../db.ts";
 import { MAX_CI_FIX_ATTEMPTS, syncTaskPr, type PrDelivery, type PrInfo } from "../pr.ts";
-import { classifyPrTriage, loadRepoTriagePolicy, matchGlob, parsePrTriage } from "../pr-triage.ts";
+import { categorizeFilePath, classifyPrTriage, loadRepoTriagePolicy, matchGlob, parsePrTriage } from "../pr-triage.ts";
 import type { WorkerBackend, WorkerSession, WorkerStart } from "../worker.ts";
 import type { Task } from "../types.ts";
 
@@ -209,6 +209,72 @@ test("triage: repo .corral/triage.json overrides defaults and falls back when ma
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("triage: CRBugBench heterogeneous diff (>= 3 categories) and bug-fix signals escalate to deep (observe-only)", () => {
+  assert.equal(categorizeFilePath("server/pr.ts"), "code");
+  assert.equal(categorizeFilePath("server/test/pr.test.ts"), "test");
+  assert.equal(categorizeFilePath("docs/guide.md"), "doc");
+  assert.equal(categorizeFilePath("package.json"), "config");
+  assert.equal(categorizeFilePath("server/db/migrations/001.sql"), "migration");
+
+  // 2 categories (code + test) on a non-bug-fix small PR stays routine.
+  const twoCategories = classifyPrTriage({
+    title: "feat: add helper",
+    branch: "feat/helper",
+    additions: 20,
+    deletions: 4,
+    changed_files: 2,
+    changed_file_paths: ["src/helper.ts", "src/helper.test.ts"],
+  });
+  assert.equal(twoCategories.tier, "routine");
+
+  // >= 3 distinct categories (code + test + doc) escalates to deep.
+  const heterogeneous = classifyPrTriage({
+    title: "feat: add helper",
+    branch: "feat/helper",
+    additions: 25,
+    deletions: 5,
+    changed_files: 3,
+    changed_file_paths: ["src/helper.ts", "src/helper.test.ts", "docs/helper.md"],
+  });
+  assert.equal(heterogeneous.tier, "deep");
+  assert.equal(heterogeneous.depth, "deep");
+  assert.equal(heterogeneous.mode, "observe");
+  assert.ok(heterogeneous.reasons.some((r) => /heterogeneous diff across 3 categories/.test(r)));
+
+  // Bug-fix touching non-trivial application code escalates to deep.
+  const bugFixCode = classifyPrTriage({
+    title: "fix: handle null session in capture",
+    branch: "fix/null-session",
+    additions: 14,
+    deletions: 3,
+    changed_files: 1,
+    changed_file_paths: ["server/capture.ts"],
+  });
+  assert.equal(bugFixCode.tier, "deep");
+  assert.ok(bugFixCode.reasons.some((r) => /bug-fix touching application code/.test(r)));
+
+  // Bug-fix touching docs-only or tiny 2-line change stays routine.
+  const bugFixDocs = classifyPrTriage({
+    title: "fix: typo in README",
+    branch: "fix/readme-typo",
+    additions: 2,
+    deletions: 2,
+    changed_files: 1,
+    changed_file_paths: ["README.md"],
+  });
+  assert.equal(bugFixDocs.tier, "routine");
+
+  const tinyBugFix = classifyPrTriage({
+    title: "fix: off-by-one",
+    branch: "fix/off-by-one",
+    additions: 1,
+    deletions: 1,
+    changed_files: 1,
+    changed_file_paths: ["src/math.ts"],
+  });
+  assert.equal(tinyBugFix.tier, "routine");
 });
 
 test("triage: syncTaskPr persists observe-only triage on item and snapshot without blocking readiness", withDb(async (db, dir) => {
