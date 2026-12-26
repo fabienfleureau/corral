@@ -16,7 +16,8 @@ import { syncJiraStage, type JiraTransitionGateway } from "./jira-status.ts";
 import { gitToplevel } from "./repos.ts";
 import { contractBlock, isDirectory } from "./multi-repo.ts";
 import { epicContext } from "./epic-design.ts";
-import { delegateAgentName, delegateConflict, isDelegateReviewer, reviewSummary } from "./reviewers.ts";
+import { delegateAgentName, delegateConflict, delegateFamilyWarning, isDelegateReviewer, reviewSummary, type Reviewer } from "./reviewers.ts";
+import { buildBuildLineage, mergePrMetaLineage, normalizeModelFamily } from "./pr-lineage.ts";
 import { logTaskEvent, promptData } from "./task-events.ts";
 import { ensureTaskTitle } from "./task-title.ts";
 import type { WorkerBackend, WorkerDelegate, WorkerSession } from "./worker.ts";
@@ -369,11 +370,13 @@ export async function dispatchTask(
   let delegates: WorkerDelegate[] | undefined;
   /** What the task shows as its review: the command, or the sub-agent it delegates to. */
   let frozenReview: string | null = null;
+  let selectedReviewer: Reviewer | null = null;
   if (!review && !spec && !ops && !grill && !grillDocs && opts.review) {
     const reviewer = (cfg.reviewers ?? []).find((r) => r.name === opts.review);
     if (!reviewer) throw new Error(`unknown reviewer: ${opts.review}`);
     const conflict = delegateConflict(reviewer, target, opts.agent);
     if (conflict) throw new Error(conflict);
+    selectedReviewer = reviewer;
     if (isDelegateReviewer(reviewer)) {
       // An analysis task never gets a review step (see questionConvention), so it
       // must not get an agent chosen for one either.
@@ -437,14 +440,28 @@ export async function dispatchTask(
     throw new Error(`dispatch failed: ${err instanceof Error ? err.message : err}`);
   }
 
+  const isCodeBuild = !review && !spec && !analysis && !ops && !isInterview;
+  const resolvedModel = opts.model === undefined ? task.model ?? null : opts.model;
   const nextStage = isInterview
     ? "interview"
     : spec
     ? "planning"
-    : !review && !analysis && !ops
+    : isCodeBuild
     ? "building"
     : task.stage ?? null;
   const workspaceMode = task.workspace_mode ?? effectiveWorkspaceMode(task, db);
+  const buildPrMeta = isCodeBuild
+    ? mergePrMetaLineage(
+        task.pr_meta,
+        buildBuildLineage({
+          agreement: db.getLatestTaskAgreement(task.id),
+          plan: db.getLatestPlanRevision(task.id),
+          model: resolvedModel,
+          harness: target,
+        }),
+        { resetBuildSnapshot: true },
+      )
+    : undefined;
 
   db.updateTask(task.id, {
     status: "dispatched",
@@ -453,14 +470,26 @@ export async function dispatchTask(
     target,
     target_state: "confirmed",
     agent: opts.agent === undefined ? task.agent ?? null : opts.agent,
-    model: opts.model === undefined ? task.model ?? null : opts.model,
+    model: resolvedModel,
     reasoning: opts.reasoning === undefined ? task.reasoning ?? null : opts.reasoning,
     branch: noBranch ? null : branch,
     worktree_path: useWorktree && session.cwd ? session.cwd : null,
     terminal_address: session.address,
     review: frozenReview,
+    ...(buildPrMeta !== undefined ? { pr_meta: buildPrMeta } : {}),
     ...(task.epic_id ? { design_version: db.latestDesign(task.epic_id)?.version ?? 1 } : {}),
   });
+  if (selectedReviewer && isDelegateReviewer(selectedReviewer) && !analysis) {
+    const familyWarning = delegateFamilyWarning(selectedReviewer, target, resolvedModel);
+    if (familyWarning) {
+      logTaskEvent(db, task.id, "session", `Observe-only warning: ${familyWarning}`, {
+        source: "delegate-review-family",
+        reviewer: selectedReviewer.name,
+        delegate: selectedReviewer.delegate,
+        builder_family: normalizeModelFamily(resolvedModel, target),
+      });
+    }
+  }
   db.upsertTerminal({
     address: session.address,
     task_id: task.id,
@@ -589,11 +618,13 @@ export async function startBuildingSession(
   let reviewAgent: { name: string; baseBranch: string } | null = null;
   let delegates: WorkerDelegate[] | undefined;
   let frozenReview: string | null = null;
+  let selectedReviewer: Reviewer | null = null;
   if (useWorktree && opts.review) {
     const reviewer = (cfg.reviewers ?? []).find((r) => r.name === opts.review);
     if (!reviewer) throw new Error(`unknown reviewer: ${opts.review}`);
     const conflict = delegateConflict(reviewer, target, agent);
     if (conflict) throw new Error(conflict);
+    selectedReviewer = reviewer;
     if (isDelegateReviewer(reviewer)) {
       const rName = delegateAgentName(reviewer);
       const baseRef = await delegateBaseRef(task.repo_path, task.base_branch);
@@ -678,6 +709,17 @@ export async function startBuildingSession(
     }
   }
 
+  const buildPrMeta = mergePrMetaLineage(
+    task.pr_meta,
+    buildBuildLineage({
+      agreement,
+      plan: planRev,
+      model,
+      harness: target,
+    }),
+    { resetBuildSnapshot: true },
+  );
+
   db.updateTask(task.id, {
     status: "dispatched",
     stage: "building",
@@ -691,7 +733,19 @@ export async function startBuildingSession(
     worktree_path: useWorktree && session.cwd ? session.cwd : null,
     terminal_address: session.address,
     review: frozenReview,
+    pr_meta: buildPrMeta,
   });
+  if (selectedReviewer && isDelegateReviewer(selectedReviewer)) {
+    const familyWarning = delegateFamilyWarning(selectedReviewer, target, model);
+    if (familyWarning) {
+      logTaskEvent(db, task.id, "session", `Observe-only warning: ${familyWarning}`, {
+        source: "delegate-review-family",
+        reviewer: selectedReviewer.name,
+        delegate: selectedReviewer.delegate,
+        builder_family: normalizeModelFamily(model, target),
+      });
+    }
+  }
   db.upsertTerminal({
     address: session.address,
     task_id: task.id,

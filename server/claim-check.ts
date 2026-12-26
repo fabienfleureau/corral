@@ -7,6 +7,8 @@
 // touches `prReady()`. Nothing here executes the agent's text; a claim we
 // cannot test against known evidence stays silent rather than guessing.
 
+import { matchGlob } from "./pr-triage.ts";
+
 /** Claims a done report can make that the PR snapshot can check. */
 export type ClaimId = "tests" | "docs-only" | "no-new-deps" | "no-migrations";
 
@@ -135,4 +137,98 @@ export function claimWarnings(claims: readonly ClaimId[], evidence: ClaimEvidenc
 /** One call for the common case: read a report and check it against evidence. */
 export function checkDoneReportClaims(report: string, evidence: ClaimEvidence): string[] {
   return claimWarnings(claimsInReport(report), evidence);
+}
+
+const UI_PATH_RE = /^web\/|\.(?:tsx|jsx|css|scss)$/i;
+
+function matchConcreteTarget(target: string, filePath: string): boolean {
+  const normFile = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  const normTarget = target.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!normTarget) return false;
+  if (normTarget.includes("*") || normTarget.includes("?")) {
+    return matchGlob(normTarget, normFile);
+  }
+  if (normTarget.endsWith("/")) {
+    return normFile.startsWith(normTarget);
+  }
+  return normFile === normTarget || normFile.endsWith(`/${normTarget}`);
+}
+
+function extractConcreteScopeTargets(outOfScope: string): string[] {
+  const targets = new Set<string>();
+
+  // 1. Backticked paths or globs (must look like a path/glob/file, not a URL or plain identifier).
+  for (const m of outOfScope.matchAll(/`([^`\n]+)`/g)) {
+    const raw = m[1].trim().replace(/^[,.;:()\[\]]+|[,.;:()\[\]]+$/g, "");
+    if (!raw || /^https?:\/\//i.test(raw)) continue;
+    if (raw.includes("/") || raw.includes("*") || raw.includes("?") || /\.[a-z0-9]{1,8}$/i.test(raw)) {
+      targets.add(raw);
+    }
+  }
+
+  // 2. Bare paths/globs: only unambiguous repo paths (trailing `/`, `*`, >=2 slashes, or known file extension).
+  const stripped = outOfScope.replace(/`[^`\n]+`/g, " ");
+  for (const m of stripped.matchAll(/(?:^|[\s(,[{])([A-Za-z0-9_.*?-]+(?:\/[A-Za-z0-9_.*?/-]*)+|[A-Za-z0-9_.-]+\.[a-z0-9]{1,8})(?=$|[\s),.\]}:;!?])/gi)) {
+    const raw = m[1].trim();
+    if (!raw || /^https?:\/\//i.test(raw)) continue;
+    const slashCount = (raw.match(/\//g) ?? []).length;
+    const hasGlob = raw.includes("*");
+    const endsWithSlash = raw.endsWith("/");
+    const hasFileExt = /\.[a-z0-9]{1,8}$/i.test(raw);
+    if (endsWithSlash || hasGlob || slashCount >= 2 || (slashCount === 1 && hasFileExt) || (!raw.includes("/") && hasFileExt && raw.includes("."))) {
+      targets.add(raw);
+    }
+  }
+
+  return [...targets];
+}
+
+const NO_MIGRATIONS_RE = /\b(?:no|avoid|exclude|without|don'?t\s+touch|do\s+not\s+touch|skip)\b[^.\n]{0,40}\b(?:migrations?|schema\s+changes?)\b/i;
+const NO_DEPS_RE = /\b(?:no|avoid|exclude|without|don'?t\s+add|do\s+not\s+add|skip)\b[^.\n]{0,40}\b(?:new\s+)?(?:runtime\s+)?(?:dependenc(?:y|ies)|deps)\b/i;
+const NO_UI_RE = /\b(?:no|avoid|exclude|without|don'?t\s+touch|do\s+not\s+touch|skip)\b[^.\n]{0,40}\b(?:web\s+)?(?:ui|frontend)\s+(?:changes?|edits?|work|files?)\b/i;
+
+/**
+ * Observe-only check for concrete scope contradictions between an Agreement's
+ * `out_of_scope` constraints and `pr.changed_file_paths`. Avoids false positives
+ * on free-form prose (e.g. "UI/UX", "PR/MR", "and/or").
+ */
+export function agreementScopeWarnings(
+  outOfScope: string | null | undefined,
+  files: readonly string[] | null | undefined,
+): string[] {
+  const text = (outOfScope ?? "").trim();
+  if (!text || !files?.length) return [];
+
+  const warnings = new Set<string>();
+  const targets = extractConcreteScopeTargets(text);
+
+  for (const target of targets) {
+    const matched = files.filter((f) => matchConcreteTarget(target, f));
+    if (matched.length > 0) {
+      warnings.add(`agreement out_of_scope excludes \`${target}\`, but the PR changes ${list(matched)}`);
+    }
+  }
+
+  if (NO_MIGRATIONS_RE.test(text)) {
+    const migrations = files.filter(isMigrationPath);
+    if (migrations.length > 0) {
+      warnings.add(`agreement out_of_scope excludes migrations, but the PR changes ${list(migrations)}`);
+    }
+  }
+
+  if (NO_DEPS_RE.test(text)) {
+    const deps = files.filter(isDependencyPath);
+    if (deps.length > 0) {
+      warnings.add(`agreement out_of_scope excludes dependencies, but the PR changes ${list(deps)}`);
+    }
+  }
+
+  if (NO_UI_RE.test(text)) {
+    const uiFiles = files.filter((f) => UI_PATH_RE.test(f.replace(/\\/g, "/").replace(/^\.\//, "")));
+    if (uiFiles.length > 0) {
+      warnings.add(`agreement out_of_scope excludes UI changes, but the PR changes ${list(uiFiles)}`);
+    }
+  }
+
+  return [...warnings];
 }

@@ -11,14 +11,15 @@ import { archiveEpicLaunchItems } from "./epic-graph.ts";
 import type { Db } from "./db.ts";
 import type { WorkerBackend } from "./worker.ts";
 import type { Hub } from "./capture.ts";
-import type { Item, MergeReadiness, Task, TaskOutcome } from "./types.ts";
+import type { Item, MergeReadiness, PrBuildLineage, PrLineageSummary, Task, TaskOutcome } from "./types.ts";
 import { DATA_NOT_INSTRUCTIONS, questionConvention, slugify } from "./dispatch.ts";
 import { JiraClient } from "./jira.ts";
 import { syncJiraStage, type JiraStage, type JiraTransitionGateway } from "./jira-status.ts";
 import { logTaskEvent, promptData } from "./task-events.ts";
 import { cleanupFinishedTask, cleanupTerminalWorktrees } from "./worktree-cleanup.ts";
 import { classifyPrTriage, formatTriageSummary, type PrTriage } from "./pr-triage.ts";
-import { claimWarnings, type ClaimId } from "./claim-check.ts";
+import { agreementScopeWarnings, claimWarnings, type ClaimId } from "./claim-check.ts";
+import { buildLineageSummary, mergePrMetaLineage, shortSha } from "./pr-lineage.ts";
 import { findRecurrence, formatCheckRecurrence, observeHead, type PrCheckRecurrence, type PrHeadChecks, type PrObservedCheck } from "./pr-ci-recurrence.ts";
 import { syncMultiRepoParent } from "./workflow.ts";
 
@@ -100,11 +101,83 @@ export function prReviewLabel(pr: PrInfo): "ready for review" | "ready to merge"
   return pr.human_approvals?.length ? "ready to merge" : "ready for review";
 }
 
+function formatProofCi(pr: PrInfo): string {
+  const ci = pr.checks.total === 0
+    ? "CI none configured"
+    : pr.checks.pending
+      ? "CI running"
+      : pr.checks.failed > 0
+        ? `CI ${pr.checks.failed} failing`
+        : "CI green";
+  const head = shortSha(pr.head_sha);
+  return head && pr.checks.total > 0 ? `${ci} @ ${head}` : ci;
+}
+
+function formatLineageBlock(pr: PrInfo, lineage: PrLineageSummary): string[] {
+  const agreementText = lineage.agreement_version == null
+    ? "none (direct)"
+    : lineage.agreement_drifted && lineage.agreement_drift_reason
+      ? `v${lineage.agreement_version} (drift: ${lineage.agreement_drift_reason})`
+      : lineage.agreement_aligned === true
+        ? `v${lineage.agreement_version} aligned`
+        : `v${lineage.agreement_version}`;
+
+  const planText = lineage.plan_version == null
+    ? null
+    : lineage.plan_drifted && lineage.plan_drift_reason
+      ? `v${lineage.plan_version} (drift: ${lineage.plan_drift_reason})`
+      : lineage.plan_aligned === true
+        ? `v${lineage.plan_version} aligned`
+        : `v${lineage.plan_version}`;
+
+  const proofParts: string[] = [formatProofCi(pr)];
+  if (lineage.builder_family) proofParts.push(`builder: ${lineage.builder_family}`);
+  if (lineage.reviewer_family || lineage.reviewed_head_sha) {
+    const revSha = shortSha(lineage.reviewed_head_sha);
+    const revWho = lineage.reviewer_family ?? "delegate";
+    proofParts.push(revSha ? `pre-PR review: ${revWho} @ ${revSha}` : `pre-PR review: ${revWho}`);
+  }
+
+  const out: string[] = [
+    "### Agreement -> Diff -> Proof",
+    `- **Agreement:** ${agreementText}`,
+    ...(planText ? [`- **Plan:** ${planText}`] : []),
+    `- **Proof:** ${proofParts.join(" · ")}`,
+  ];
+
+  const alerts: string[] = [];
+  if (lineage.agreement_drifted && lineage.agreement_drift_reason) {
+    alerts.push(`> **observe-only lineage** — ${lineage.agreement_drift_reason}`);
+  }
+  if (lineage.plan_drifted && lineage.plan_drift_reason) {
+    alerts.push(`> **observe-only lineage** — ${lineage.plan_drift_reason}`);
+  }
+  if (lineage.same_family_review && lineage.reviewer_family && lineage.builder_family) {
+    alerts.push(`> **observe-only proof** — pre-PR reviewer (${lineage.reviewer_family}) shares the builder model family (${lineage.builder_family})`);
+  }
+  if (lineage.stale_review_head && lineage.reviewed_head_sha) {
+    const rev = shortSha(lineage.reviewed_head_sha) ?? lineage.reviewed_head_sha;
+    const head = shortSha(pr.head_sha) ?? "unknown";
+    alerts.push(`> **observe-only proof** — pre-PR review ran on \`${rev}\`, but PR head is now \`${head}\``);
+  }
+  if (alerts.length > 0) out.push("", ...alerts);
+
+  if (lineage.out_of_scope_cues.length > 0 || lineage.verify_cues.length > 0) {
+    out.push("", "**Human verification cues:**");
+    for (const cue of lineage.out_of_scope_cues) out.push(`- Out of scope: ${cue}`);
+    for (const cue of lineage.verify_cues) out.push(`- Verify: ${cue}`);
+  }
+
+  out.push("");
+  return out;
+}
+
 export function prItemBody(
   pr: PrInfo,
   triage?: PrTriage | null,
   recurrence?: PrCheckRecurrence | null,
   claims?: readonly string[] | null,
+  lineage?: PrLineageSummary | null,
 ): string {
   const lines: string[] = [];
   const desc = pr.description.trim();
@@ -125,6 +198,7 @@ export function prItemBody(
     // A mismatch between what the agent's done report claimed and what the PR
     // shows. Facts only, and never a gate reason (observe-only).
     ...(claims?.length ? [...claims.map((w) => `> **claim vs evidence** — ${w}`), ""] : []),
+    ...(lineage ? formatLineageBlock(pr, lineage) : []),
     `PR: ${pr.url}`,
   );
   return lines.join("\n");
@@ -651,6 +725,8 @@ interface PrMeta {
   /** Checkable claims made by the last done report, kept so each sync can test
    *  them against the PR as it stands now (claim-check.ts). */
   claims?: ClaimId[];
+  /** Observe-only Agreement -> Diff -> Proof lineage (pr-lineage.ts). */
+  lineage?: PrBuildLineage;
 }
 
 /** One "ready" event per head commit and label: the same commit passing the
@@ -697,6 +773,26 @@ export function noteClaims(db: Db, taskId: string, claims: readonly ClaimId[]): 
  *  or closes (ADR 0022). Not task activity, so updated_ms is kept. */
 export function noteDoneReport(db: Db, taskId: string): void {
   patchMeta(db, taskId, { done_reported_ms: Date.now() }, false);
+}
+
+/** Record pre-PR delegate review completion in `tasks.pr_meta.lineage`.
+ *  Observe-only bookkeeping; never bumps `updated_ms`. */
+export function notePrePrReview(
+  db: Db,
+  taskId: string,
+  review: { reviewed_head_sha?: string | null; reviewer_family?: string | null; reviewed_ms?: number },
+): void {
+  const task = db.getTask(taskId);
+  if (!task) return;
+  const sha = review.reviewed_head_sha?.trim() || null;
+  const family = review.reviewer_family?.trim() || null;
+  if (!sha && !family) return;
+  const prMeta = mergePrMetaLineage(task.pr_meta, {
+    ...(sha ? { reviewed_head_sha: sha } : {}),
+    ...(family ? { reviewer_family: family } : {}),
+    reviewed_ms: review.reviewed_ms ?? Date.now(),
+  });
+  db.updateTask(taskId, { pr_meta: prMeta }, false);
 }
 
 /** Mark a task done with how it ended. A task already done or archived keeps
@@ -855,13 +951,25 @@ export async function syncTaskPr(db: Db, hub: Hub, staleTask: Task, opts: SyncOp
   // agent — automatically, once per comment set / conflict episode / check
   // failure signature (bounded per head SHA), in one message.
   const meta = readMeta(task.pr_meta);
-  const triage = classifyPrTriage(pr, { repoPath: task.repo_path });
-  // What the agent's done report claimed, tested against this PR: display only.
-  const claims = claimWarnings(meta.claims ?? [], {
-    checks: pr.checks,
-    failed_checks: pr.failed_checks ?? null,
-    files: pr.changed_file_paths ?? null,
+  const triage = classifyPrTriage({ ...pr, branch: task.branch }, { repoPath: task.repo_path });
+  const latestAgreement = db.getLatestTaskAgreement(task.id);
+  const latestPlan = db.getLatestPlanRevision(task.id);
+  const lineage = buildLineageSummary({
+    lineage: meta.lineage ?? null,
+    agreement: latestAgreement,
+    plan: latestPlan,
+    headSha: pr.head_sha ?? null,
   });
+  // What the agent's done report claimed, plus concrete Agreement out_of_scope
+  // contradictions, tested against this PR: display only (observe-only).
+  const claims = [
+    ...claimWarnings(meta.claims ?? [], {
+      checks: pr.checks,
+      failed_checks: pr.failed_checks ?? null,
+      files: pr.changed_file_paths ?? null,
+    }),
+    ...agreementScopeWarnings(latestAgreement?.out_of_scope, pr.changed_file_paths ?? null),
+  ];
   const triageJson = JSON.stringify(triage);
   // Observe only: a named check failing on three distinct observed heads is
   // shown to the human. It never changes readiness or the agent's retry budget.
@@ -999,7 +1107,7 @@ export async function syncTaskPr(db: Db, hub: Hub, staleTask: Task, opts: SyncOp
       status: shouldResolve ? doneStatus : "open",
       title,
       summary: ready && !shouldResolve ? readyStatus : reasons.join(", ") || "ready",
-      body: prItemBody(pr, triage, recurrence, claims),
+      body: prItemBody(pr, triage, recurrence, claims, lineage),
       context: "",
       options: null,
       ready: shouldResolve ? 1 : ready ? 1 : 0,
@@ -1030,7 +1138,7 @@ export async function syncTaskPr(db: Db, hub: Hub, staleTask: Task, opts: SyncOp
   // Follow respawns so inbox replies reach the current session.
   const address = db.getTask(task.id)?.terminal_address ?? null;
   if (address && existing.source_ref !== address) patch.source_ref = address;
-  const body = prItemBody(pr, triage, recurrence, claims);
+  const body = prItemBody(pr, triage, recurrence, claims, lineage);
   if (existing.body !== body) patch.body = body;
   if (existing.triage !== triageJson) patch.triage = triageJson;
   const summary = ready && !shouldResolve ? readyStatus : reasons.join(", ") || "ready";

@@ -36,6 +36,43 @@ export interface PrTriageInput {
   deletions: number;
   changed_files: number;
   changed_file_paths?: string[];
+  title?: string | null;
+  branch?: string | null;
+  commit_messages?: string[] | null;
+}
+
+export type PrFileCategory = "migration" | "test" | "doc" | "config" | "code";
+
+const MIGRATION_PATH_RE = /(?:^|\/)(?:migrations?|migrate|alembic)\/|\.sql$|(?:^|\/)schema\.(?:prisma|sql)$/i;
+const TEST_PATH_RE = /(?:^|\/)(?:__tests__|tests?|specs?)\/|\.(?:test|spec)\.[^./]+$/i;
+const DOC_PATH_RE = /^(?:docs?|documentation)\/|\.(?:md|mdx|markdown|txt|rst|adoc)$|(?:^|\/)(?:README|CHANGELOG|CONTRIBUTING|LICENSE|AGENTS|ARCHITECTURE)(?:\.[^./]+)?$/i;
+const CONFIG_BASENAME_SET = new Set([
+  "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb",
+  "cargo.toml", "cargo.lock", "go.mod", "go.sum", "requirements.txt", "poetry.lock",
+  "pyproject.toml", "gemfile", "gemfile.lock", "composer.json", "composer.lock",
+  "pom.xml", "build.gradle", "build.gradle.kts", "makefile", "dockerfile",
+]);
+const CONFIG_PATH_RE = /(?:^|\/)\.github\/workflows\/|(?:^|\/)\.gitlab-ci\.yml$|(?:^|\/)(?:tsconfig|vite\.config|eslint\.config|webpack\.config|rollup\.config|jest\.config|vitest\.config)\.[^/]+$|(?:^|\/)dockerfile(?:\.[^/]+)?$|\.(?:ya?ml|toml|ini|cfg|conf)$|(?:^|\/)\.env(?:\.[^/]+)?$/i;
+
+/** Categorize a repo-relative file path for CRBugBench heterogeneous-diff triage. */
+export function categorizeFilePath(filePath: string): PrFileCategory {
+  const norm = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (MIGRATION_PATH_RE.test(norm)) return "migration";
+  if (TEST_PATH_RE.test(norm)) return "test";
+  if (DOC_PATH_RE.test(norm)) return "doc";
+  const base = norm.split("/").pop()?.toLowerCase() ?? "";
+  if (CONFIG_BASENAME_SET.has(base) || CONFIG_PATH_RE.test(norm)) return "config";
+  return "code";
+}
+
+const BUGFIX_TEXT_RE = /\b(?:fix(?:e[ds]|ing)?|bug(?:fix)?|hotfix|regress(?:ion)?|crash)\b|^fix(?:\([^)]+\))?:/i;
+const BUGFIX_BRANCH_RE = /(?:^|[-_/])(?:fix|bugfix|hotfix)(?:[-_/]|$)/i;
+
+function isBugFixSignal(pr: PrTriageInput): boolean {
+  if (pr.title && BUGFIX_TEXT_RE.test(pr.title.trim())) return true;
+  if (pr.branch && BUGFIX_BRANCH_RE.test(pr.branch.trim())) return true;
+  if (pr.commit_messages?.some((m) => BUGFIX_TEXT_RE.test(m.trim()))) return true;
+  return false;
 }
 
 export const DEFAULT_TRIAGE_POLICY: Required<PrTriagePolicy> = {
@@ -164,6 +201,25 @@ export function classifyPrTriage(
 
   if (totalLines > policy.maxRoutineLines || fileCount > policy.maxRoutineFiles) {
     reasons.push(`large diff (+${pr.additions}/-${pr.deletions} across ${fileCount} ${fileCount === 1 ? "file" : "files"})`);
+  }
+
+  // CRBugBench empirical risk signals (observe-only, ADR 0019):
+  // (a) heterogeneous diff spanning >= 3 distinct categories
+  if (files.length >= 3) {
+    const categories = [...new Set(files.map(categorizeFilePath))].sort();
+    if (categories.length >= 3) {
+      reasons.push(`heterogeneous diff across ${categories.length} categories (${categories.join(", ")})`);
+    }
+  }
+
+  // (b) bug-fix PR touching non-trivial application code
+  if (isBugFixSignal(pr)) {
+    const appCodeFiles = files.filter((f) => categorizeFilePath(f) === "code");
+    if (appCodeFiles.length > 0 && (totalLines >= 10 || appCodeFiles.length >= 2)) {
+      const sample = appCodeFiles.slice(0, 2).join(", ");
+      const extra = appCodeFiles.length > 2 ? ` +${appCodeFiles.length - 2}` : "";
+      reasons.push(`bug-fix touching application code (${sample}${extra})`);
+    }
   }
 
   if (reasons.length > 0) {

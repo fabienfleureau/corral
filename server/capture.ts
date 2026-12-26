@@ -16,7 +16,9 @@ import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { JiraTransitionGateway } from "./jira-status.ts";
 import type { WorkerBackend, WorkerElicitation, WorkerEvent, WorkerRunOutcome, WorkerSession } from "./worker.ts";
-import { clearItemHandling, completeTask, doneReported, isPrSyncedTask, noteClaims, noteDoneReport, setItemHandling, syncTaskPr, type SyncOptions } from "./pr.ts";
+import { clearItemHandling, completeTask, doneReported, isPrSyncedTask, noteClaims, noteDoneReport, notePrePrReview, setItemHandling, syncTaskPr, type SyncOptions } from "./pr.ts";
+import { normalizeModelFamily } from "./pr-lineage.ts";
+import { runAsync } from "./exec.ts";
 import { claimsInReport } from "./claim-check.ts";
 import { cleanupFinishedTask } from "./worktree-cleanup.ts";
 import { logTaskEvent, oneLine, promptData } from "./task-events.ts";
@@ -195,7 +197,53 @@ export class CaptureEngine {
     }
   }
 
+  private async maybeRecordPrePrReview(e: WorkerEvent): Promise<boolean> {
+    let session: WorkerSession | null = null;
+    let parentAddr = e.parent ?? null;
+    if (!parentAddr && !this.db.getTerminal(e.address)) {
+      session = await this.backend.get(e.address).catch(() => null);
+      parentAddr = session?.parent ?? null;
+    }
+    if (!parentAddr) return false;
+    if (!session) {
+      session = await this.backend.get(e.address).catch(() => null);
+    }
+    const parentTaskId = this.db.getTerminal(parentAddr)?.task_id ?? null;
+    const parentTask = parentTaskId ? this.db.getTask(parentTaskId) : null;
+    if (!parentTask) return true;
+
+    const reviewMatch = parentTask.review?.match(/^sub-agent\s+(ocr_[a-z0-9_-]+)$/i) ?? null;
+    const isDelegateReview = Boolean(
+      (session?.name && /\bocr_(claude|codex)\b/i.test(session.name)) ||
+      reviewMatch,
+    );
+    if (!isDelegateReview) return true;
+
+    const reviewerFamily =
+      normalizeModelFamily(session?.model, session?.harness) ??
+      (reviewMatch ? normalizeModelFamily(null, reviewMatch[1].replace(/^ocr_/i, "")) : null);
+
+    let reviewedHeadSha: string | null = null;
+    const cwd = session?.cwd || parentTask.worktree_path || parentTask.repo_path;
+    if (cwd) {
+      try {
+        const sha = (await runAsync("git", ["-C", cwd, "rev-parse", "HEAD"], { timeout: 5_000 })).trim();
+        if (/^[0-9a-f]{7,40}$/i.test(sha)) reviewedHeadSha = sha;
+      } catch {
+        /* best effort — git metadata may be absent */
+      }
+    }
+    notePrePrReview(this.db, parentTask.id, {
+      reviewed_head_sha: reviewedHeadSha,
+      reviewer_family: reviewerFamily,
+    });
+    return true;
+  }
+
   private async onStatus(e: WorkerEvent): Promise<void> {
+    if (e.parent && (e.status === "done" || e.status === "idle")) {
+      await this.maybeRecordPrePrReview(e);
+    }
     const tracked = this.db.getTerminal(e.address);
     const taskId = e.task_id ?? tracked?.task_id ?? null;
     if (!tracked && !taskId) return; // not a Corral session
@@ -765,10 +813,12 @@ export class CaptureEngine {
   }
 
   private async onFinished(e: WorkerEvent): Promise<void> {
+    const isChild = await this.maybeRecordPrePrReview(e);
+    const tracked = this.db.getTerminal(e.address);
+    if (isChild && !tracked) return;
     this.cancelPendingRetry(e.address);
     this.retrySentAt.delete(e.address);
     this.unreadStops.delete(e.address);
-    const tracked = this.db.getTerminal(e.address);
     const taskId = e.task_id ?? tracked?.task_id ?? null;
     if (tracked) {
       this.db.upsertTerminal({

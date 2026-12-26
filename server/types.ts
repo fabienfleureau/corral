@@ -684,3 +684,37 @@ export interface BenchmarkLeaderboard {
   tasks: { id: string; title: string; repo_path: string }[];
   rows: BenchmarkLeaderboardRow[];
 }
+
+/** Observe-only Agreement -> Diff -> Proof lineage persisted in `tasks.pr_meta.lineage`. */
+export interface PrBuildLineage {
+  agreement_id?: string | null;
+  agreement_version?: number | null;
+  agreement_sha256?: string | null;
+  plan_revision_id?: string | null;
+  plan_version?: number | null;
+  plan_sha256?: string | null;
+  builder_family?: string | null;
+  dispatched_ms?: number | null;
+  reviewed_head_sha?: string | null;
+  reviewer_family?: string | null;
+  reviewed_ms?: number | null;
+}
+
+/** Computed observe-only lineage & proof alignment summary for PR inbox cards. */
+export interface PrLineageSummary {
+  agreement_version: number | null;
+  agreement_aligned: boolean | null;
+  agreement_drifted: boolean;
+  agreement_drift_reason?: string | null;
+  plan_version: number | null;
+  plan_aligned: boolean | null;
+  plan_drifted: boolean;
+  plan_drift_reason?: string | null;
+  builder_family: string | null;
+  reviewer_family: string | null;
+  reviewed_head_sha: string | null;
+  same_family_review: boolean;
+  stale_review_head: boolean;
+  out_of_scope_cues: string[];
+  verify_cues: string[];
+}
